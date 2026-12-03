@@ -1602,3 +1602,21 @@ input.ns-search { width: 220px; padding: 7px 12px; font-size: 14px; }
 .ns-list { overflow-x: auto; } .ns-list .tbl { min-width: 860px; } .ns-list td.num, .ns-list th { white-space: nowrap; }
 .ns-tbl td.num { white-space: nowrap; }
 @media (max-width: 640px) { .ns-dtool .ns-search { width: 100%; } }
+
+/* 사이트 바로가기 (대리점) — 버튼 아래 펼침 목록 */
+.tab.site-btn { margin-left: auto; align-self: center; padding: 7px 14px; border-radius: 999px; border: 1px solid #c9d6f2; background: #fff; color: var(--brand); font-size: 13.5px; white-space: nowrap; }
+.tab.site-btn:hover { background: var(--brand-soft); color: var(--brand); }
+.site-btn-m { display: none; border: 1px solid #c9d6f2; background: #fff; color: var(--brand); font-weight: 700; font-size: 12.5px; padding: 5px 10px; border-radius: 999px; cursor: pointer; white-space: nowrap; }
+@media (max-width: 860px) { .agency-ui .site-btn-m { display: inline-block; } }
+.sl-pop { position: fixed; z-index: 60; background: #fff; border: 1px solid var(--line); border-radius: 14px; box-shadow: 0 16px 40px rgba(16,24,40,.14); padding: 8px; max-height: calc(100vh - 90px); overflow: auto; animation: slIn .12s ease-out; }
+@keyframes slIn { from { opacity: 0; transform: translateY(-4px); } to { opacity: 1; transform: none; } }
+.sl-top { font-size: 12px; font-weight: 700; color: var(--muted); padding: 6px 10px 4px; }
+.sl-g + .sl-g { border-top: 1px solid var(--line); margin-top: 4px; padding-top: 4px; }
+.sl-gt { font-size: 11.5px; font-weight: 600; color: #8a94a6; padding: 6px 10px 2px; }
+.sl-row { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-radius: 9px; text-decoration: none; color: inherit; }
+.sl-row:hover { background: #f3f6fc; }
+.sl-t { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.sl-t b { font-size: 14px; font-weight: 600; } .sl-t small { font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sl-h { flex: none; font-size: 11.5px; color: #9aa3b2; display: flex; align-items: center; gap: 4px; }
+.sl-h i { font-style: normal; color: var(--brand); opacity: 0; transition: opacity .1s; } .sl-row:hover .sl-h i { opacity: 1; }
+@media (max-width: 560px) { .sl-h { display: none; } }
