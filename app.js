@@ -1,7 +1,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { marked } from 'https://esm.sh/marked@12.0.2';
 import DOMPurify from 'https://esm.sh/dompurify@3.1.6';
-import { renderWorkbook, renderPdfThumb, loadPdfBytes, pdfTextItems } from './viewer.js?v=fc7e4ab';
+import { renderWorkbook, renderPdfThumb, loadPdfBytes, pdfTextItems } from './viewer.js?v=a3ac0db';
 
 const cfg = window.PORTAL_CONFIG || {};
 
@@ -347,27 +347,31 @@ function resetView() {
 }
 
 // ---------------- 브라우저 뒤로가기: 사이트 안에서 이전 화면으로 ----------------
-const NAV_KEYS = ['tab', 'agency', 'filter', 'postId', 'compose', 'q', 'obId', 'obEdit', 'obFilter', 'faqCat', 'noticeId', 'noticeEdit', 'libCat', 'libPage', 'libEdit', 'libProd', 'ctId', 'ctEdit', 'isQ', 'isCat'];
-const navSnap = () => JSON.stringify(NAV_KEYS.map((k) => st[k] ?? null));
+// 화면 상태(st) 전체를 기록 — 새 화면 상태(정산 탭·월·대리점 등)도 따로 등록하지 않아도 뒤로가기가 이전 단계로 감
+const NAV_SKIP = new Set(['hqOpen', 'agOpen']);   // 열고 닫는 메뉴 같은 순간 상태는 기록하지 않음
+const navState = () => { const o = {}; for (const [k, v] of Object.entries(st)) if (!NAV_SKIP.has(k) && (v === null || typeof v !== 'object')) o[k] = v; return o; };
+const navSnap = () => JSON.stringify(navState());
+const EDIT_KEYS = ['compose', 'noticeEdit', 'libEdit', 'obEdit', 'ctEdit'];
 let navFromPop = false;
 function syncHistory() {
   if (navFromPop) { navFromPop = false; return; }
   const snap = navSnap(), cur = history.state?.nav;
   if (cur === snap) return;
   // 작성 화면에서 저장하고 나올 때는 작성 화면을 기록에서 지워, 뒤로가기로 다시 열리지 않게
-  const EDIT = ['compose', 'noticeEdit', 'libEdit', 'obEdit', 'ctEdit'].map((k) => NAV_KEYS.indexOf(k));
-  const wasEdit = cur && EDIT.some((i) => JSON.parse(cur)[i]), isEdit = EDIT.some((i) => JSON.parse(snap)[i]);
-  if (!cur || (wasEdit && !isEdit)) history.replaceState({ nav: snap }, ''); else history.pushState({ nav: snap }, '');
+  let prev = null; try { prev = cur ? JSON.parse(cur) : null; } catch { prev = null; }
+  const wasEdit = prev && !Array.isArray(prev) && EDIT_KEYS.some((k) => prev[k]), isEdit = EDIT_KEYS.some((k) => st[k]);
+  if (!prev || Array.isArray(prev) || (wasEdit && !isEdit)) history.replaceState({ nav: snap }, ''); else history.pushState({ nav: snap }, '');
 }
 window.addEventListener('popstate', (e) => {
   if (!me) return;
   const open = document.querySelectorAll('.modal-bg, .lightbox');
-  const editing = st.compose || st.noticeEdit || st.libEdit || st.obEdit || st.ctEdit;
+  const editing = EDIT_KEYS.some((k) => st[k]);
   if (editing && !open.length && !confirm('작성 중인 내용은 저장되지 않습니다. 이전 화면으로 갈까요?')) { history.pushState({ nav: navSnap() }, ''); return; }
   open.forEach((x) => x.remove());
-  const nav = e.state?.nav;
-  if (!nav) return;
-  JSON.parse(nav).forEach((v, i) => { st[NAV_KEYS[i]] = v; });
+  let nav = null; try { nav = JSON.parse(e.state?.nav || 'null'); } catch { nav = null; }
+  if (!nav || Array.isArray(nav)) return;
+  for (const k of Object.keys(st)) if (!(k in ST0) && !NAV_SKIP.has(k)) delete st[k];
+  Object.assign(st, ST0, nav);
   navFromPop = true; window.scrollTo(0, 0); render();
 });
 
@@ -476,9 +480,11 @@ async function render() {
     resetView(); st.tab = 'search'; st.gq = q; render();
   };
   // 상단 메뉴를 누르면 그 메뉴의 첫 화면으로 (보던 글·분류·검색·필터 초기화)
+  // 사이트 원칙: 메뉴를 (다시) 누르면 항상 그 메뉴의 첫 화면 — 화면 안에서 고른 탭·월·대리점·검색 등을 모두 지움
   const goTab = (t) => {
     resetView();
-    Object.assign(st, { tab: t, q: '', filter: 'all', libCat: null, libPage: null, libQ: '', libProd: null, faqCat: '전체', faqQ: '', faqOpen: null });
+    for (const k of Object.keys(st)) if (!(k in ST0)) delete st[k];
+    Object.assign(st, ST0, { tab: t });
     window.scrollTo(0, 0); render();
   };
   app.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => { st.hqOpen = false; goTab(b.dataset.tab); });
@@ -2471,7 +2477,7 @@ async function guessAgency(file) {
 }
 async function viewSettleAdmin(main) {
   if (NS_ON && (st.sSeg || 'naver') === 'naver') {
-    main.innerHTML = `<div class="iss-head"><div><h2>💰 정산·지급</h2><p>네이버 커넥트 정산 — 원본 엑셀을 올리면 대리점코드별로 나눠 저장하고, <b>공개</b>한 달만 해당 대리점 대표자에게 보입니다.</p></div></div>${settleSeg('naver')}<div id="nsBox"></div>`;
+    main.innerHTML = `<div class="iss-head"><div><h2>💰 정산·지급</h2><p>원본 엑셀을 올리면 대리점코드별로 나눠 저장합니다. <b>공개</b>한 달만 해당 대리점 대표자에게 보입니다.</p></div></div>${settleSeg('naver')}<div id="nsBox"></div>`;
     bindSettleSeg(main); return naverAdminView(main.querySelector('#nsBox'));
   }
   const per = st.sdP || ymNow(-1);
@@ -2556,7 +2562,7 @@ const nsTot = (r) => (r.final || 0) + nsVat(r);
 const nSign = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + nW(Math.abs(n));
 // 네이버 정산은 아직 미리보기에서만 (실서비스 배포 전 확인 중) — 실서비스에서는 기존 '정산 파일'만
 const NS_ON = /portal-preview|localhost|127\.0\.0\.1/.test(location.href);
-const settleSeg = (cur) => !NS_ON ? '' : `<div class="rk-seg ns-seg">${[['naver', '네이버 커넥트 정산'], ['files', '정산 파일']].map(([k, l]) => `<button type="button" data-sseg="${k}" class="${cur === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+const settleSeg = (cur) => !NS_ON ? '' : `<div class="ns-tabs">${[['naver', '네이버 커넥트 정산'], ['files', '정산 파일']].map(([k, l]) => `<button type="button" data-sseg="${k}" class="${cur === k ? 'on' : ''}">${l}</button>`).join('')}</div>`;
 const bindSettleSeg = (el) => el.querySelectorAll('[data-sseg]').forEach((b) => b.onclick = () => { st.sSeg = b.dataset.sseg; render(); });
 let nsXLSX = null;
 const loadXLSX = async () => (nsXLSX ||= await import('https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs'));
@@ -2571,15 +2577,17 @@ async function naverAgencyView(el, code, { admin = false } = {}) {
   const r = rows.find((x) => x.month === st[key]), idx = rows.indexOf(r), prev = rows[idx + 1];
   const ml = (m) => `${m.slice(0, 4)}년 ${Number(m.slice(5))}월`;
   const trend = [...rows].slice(0, 12).reverse(), mx = Math.max(1, ...trend.map((x) => Math.abs(x.final)));
-  el.innerHTML = `<div class="ns-top"><div class="ns-title">${admin ? `${esc(r.name || agencyName(code))} <small>${esc(code)}</small>` : ''}</div>
-      <select id="nsMonth">${rows.map((x) => `<option value="${x.month}" ${x.month === r.month ? 'selected' : ''}>${ml(x.month)}</option>`).join('')}</select></div>
+  el.innerHTML = `<div class="ns-bar"><div class="ns-who">${admin ? `<b>${esc(r.name || agencyName(code))}</b><span>${esc(code)}</span>${r.mgr ? `<span>담당 ${esc(r.mgr)}</span>` : ''}` : `<b>${esc(ml(r.month))} 정산</b>`}</div>
+      <div class="ns-mnav"><button type="button" class="ns-arrow" data-nsgo="1" ${rows[idx + 1] ? '' : 'disabled'} aria-label="이전 달">‹</button>
+      <select id="nsMonth" class="ns-msel">${rows.map((x) => `<option value="${x.month}" ${x.month === r.month ? 'selected' : ''}>${ml(x.month)}</option>`).join('')}</select>
+      <button type="button" class="ns-arrow" data-nsgo="-1" ${idx > 0 ? '' : 'disabled'} aria-label="다음 달">›</button></div></div>
     <div class="ns-cards">
-      <div class="ns-card main"><span>최종 받으신 금액 (부가세 포함)</span><b>${nW(nsTot(r))}원</b><small>공급가액 ${nW(r.final)} + 부가세 ${nW(nsVat(r))} · 이미 지급된 내역</small></div>
+      <div class="ns-card main"><span>최종 받으신 금액 (부가세 포함)</span><b>${nW(nsTot(r))}원</b><small>공급가액 ${nW(r.final)} + 부가세 ${nW(nsVat(r))}</small></div>
       <div class="ns-card"><span>지급 합계</span><b>${nW(r.pay + r.inst_fee)}원</b><small>인센티브·유지보수료·설치수수료</small></div>
       <div class="ns-card"><span>장비값 상계</span><b class="minus">−${nW(r.equip - r.adj)}원</b><small>설치 ${nW(r.inst_units)}대 × 30.5만${r.adj ? ` · 할인 ${nW(r.adj)}` : ''}</small></div>
     </div>
-    ${prev ? `<p class="ns-prev">전월(${ml(prev.month)}) ${nW(prev.final)}원 대비 <b class="${r.final >= prev.final ? 'up' : 'down'}">${nSign(r.final - prev.final)}원</b></p>` : ''}
-    <section class="card ns-sec"><h3>항목별 내역 <small class="muted">${esc(ml(r.month))}</small></h3>
+    <p class="ns-prev">이미 지급된 내역입니다.${prev ? ` 전월(${ml(prev.month)}) ${nW(prev.final)}원 대비 <b class="${r.final >= prev.final ? 'up' : 'down'}">${nSign(r.final - prev.final)}원</b> (공급가액)` : ''}</p>
+    <section class="card ns-sec"><div class="ns-sh"><h3>항목별 내역</h3><span class="ns-pill">${esc(ml(r.month))}</span></div>
       <table class="tbl ns-tbl"><thead><tr><th>항목</th><th>대상</th><th class="num">금액(공급가액)</th></tr></thead><tbody>
       ${(r.items || []).filter((i) => i.amt).map((i) => `<tr><td>${esc(i.label)}</td><td class="muted">${i.round ? `${i.round}차` : i.cnt ? `${nW(i.cnt)}곳` : ''}</td><td class="num">${nW(i.amt)}</td></tr>`).join('')}
       ${r.inst_fee || r.inst_units ? `<tr><td>설치수수료</td><td class="muted">${nW(r.inst_units)}대${r.inst_other ? ` · 회수/예외 ${r.inst_other}건` : ''}</td><td class="num">${nW(r.inst_fee)}</td></tr>
@@ -2588,28 +2596,66 @@ async function naverAgencyView(el, code, { admin = false } = {}) {
       <tr class="tot"><td>최종 (공급가액)</td><td></td><td class="num">${nW(r.final)}</td></tr>
       <tr><td>부가세</td><td class="muted">10%</td><td class="num">${nW(nsVat(r))}</td></tr>
       <tr class="tot"><td>최종 (부가세 포함)</td><td></td><td class="num">${nW(nsTot(r))}</td></tr></tbody></table></section>
-    ${trend.length > 1 ? `<section class="card ns-sec"><h3>월별 최종 금액</h3><div class="ns-bars">${trend.map((x) => `<div class="${x.month === r.month ? 'on' : ''}" title="${ml(x.month)} ${nW(x.final)}원"><i style="height:${Math.max(2, Math.round(Math.abs(x.final) / mx * 80))}px" class="${x.final < 0 ? 'neg' : ''}"></i><small>${Number(x.month.slice(5))}월</small></div>`).join('')}</div></section>` : ''}
+    ${trend.length > 1 ? `<section class="card ns-sec"><div class="ns-sh"><h3>월별 최종 금액</h3><span class="muted small">공급가액</span></div><div class="ns-bars">${trend.map((x) => `<div class="${x.month === r.month ? 'on' : ''}" title="${ml(x.month)} ${nW(x.final)}원"><i style="height:${Math.max(2, Math.round(Math.abs(x.final) / mx * 80))}px" class="${x.final < 0 ? 'neg' : ''}"></i><small>${Number(x.month.slice(5))}월</small></div>`).join('')}</div></section>` : ''}
     <section class="card ns-sec" id="nsDet"><h3>가맹점 상세</h3><div class="muted small">불러오는 중…</div></section>`;
-  el.querySelector('#nsMonth').onchange = (e) => { st[key] = e.target.value; naverAgencyView(el, code, { admin }); };
+  el.querySelector('#nsMonth').onchange = (e) => { st[key] = e.target.value; render(); };
+  el.querySelectorAll('[data-nsgo]').forEach((b) => b.onclick = () => { const t = rows[idx + Number(b.dataset.nsgo)]; if (t) { st[key] = t.month; render(); } });
   const { data: det } = await sb.from('naver_settle_detail').select('rows').eq('month', r.month).eq('agency_code', code).maybeSingle();
   const all = det?.rows || [], box = el.querySelector('#nsDet');
   const kinds = NS_KINDS.filter(([k]) => all.some((d) => d.k === k));
-  let kind = kinds.some(([k]) => k === st.nsKind) ? st.nsKind : kinds[0]?.[0], q = '';
+  const KL = Object.fromEntries(NS_KINDS);
+  // 전체: 사업자번호(없으면 가맹점명) 기준으로 항목을 한 줄에 합침
+  const merged = (() => {
+    const g = new Map();
+    for (const d of all) {
+      const key = (d.b || '').replace(/\D/g, '') || d.m; let x = g.get(key);
+      if (!x) g.set(key, x = { m: d.m, b: d.b, f: d.f, v: {}, n: 0, notes: [], t: 0 });
+      if (d.f && (!x.f || d.f < x.f)) x.f = d.f;
+      x.v[d.k] = (x.v[d.k] || 0) + d.a; x.t += d.a;
+      if (d.k === 'install' && (d.a === 270000 || d.a === 250000)) x.n++;
+      if (d.n) x.notes.push(d.n);
+    }
+    return [...g.values()].sort((a, b) => b.t - a.t);
+  })();
+  const tabs = kinds.length > 1 ? [['all', '전체'], ...kinds] : kinds;
+  let kind = tabs.some(([k]) => k === st.nsKind) ? st.nsKind : tabs[0]?.[0], q = '', limit = 200;
+  const bizF = (b) => { const d = String(b || '').replace(/\D/g, ''); return d.length === 10 ? `${d.slice(0, 3)}-${d.slice(3, 5)}-${d.slice(5)}` : esc(b || ''); };
+  const dateF = (f) => (f ? String(f).replace(/-/g, '.') : '');
+  const amt = (v) => (v ? nW(v) : '<span class="ns-dash">–</span>');
+  const hit = (s) => { if (!q) return true; const n = q.replace(/[\s-]/g, ''); return String(s).replace(/[\s-]/g, '').includes(n); };
   const draw = () => {
-    const list = all.filter((d) => d.k === kind && (!q || `${d.m}${d.b}${d.d}`.includes(q)));
-    const sum = list.reduce((a, d) => a + d.a, 0);
-    box.innerHTML = `<div class="ns-dh"><h3>가맹점 상세</h3>${all.length ? '<button type="button" class="btn small" id="nsXls">⬇ 엑셀 받기</button>' : ''}</div>
-      ${kinds.length ? `<div class="ns-kinds">${kinds.map(([k, l]) => `<button type="button" class="chip ${k === kind ? 'on' : ''}" data-nk="${k}">${l} <small>${all.filter((d) => d.k === k).length}</small></button>`).join('')}</div>
-      <input type="search" id="nsQ" class="rk-q" placeholder="🔍 가맹점명·사업자번호·단말기 번호" value="${esc(q)}">
-      <div class="ns-dwrap"><table class="tbl ns-dt"><thead><tr><th>가맹점</th><th>사업자번호</th><th>첫 결제일</th><th>단말기</th>${kind === 'maint' ? '<th class="num">결제 건수</th>' : ''}<th class="num">금액</th></tr></thead><tbody>
-        ${list.slice(0, 500).map((d) => `<tr class="${d.a < 0 ? 'neg' : ''}"><td>${esc(d.m)}${d.n ? `<small class="ns-note">${esc(d.n)}</small>` : ''}${kind === 'special' && kinds.length && new Set(all.filter((x) => x.k === 'special').map((x) => x.l)).size > 1 ? `<small class="muted"> · ${esc(d.l)}</small>` : ''}</td><td>${esc(d.b)}</td><td>${esc(d.f || '')}</td><td class="mono">${esc(d.d)}</td>${kind === 'maint' ? `<td class="num">${nW(d.pc)}</td>` : ''}<td class="num">${nW(d.a)}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">찾는 가맹점이 없습니다</td></tr>'}
+    const isAll = kind === 'all';
+    const list = isAll ? merged.filter((x) => hit(`${x.m}${x.b}`)) : all.filter((d) => d.k === kind && hit(`${d.m}${d.b}${d.d}`));
+    const sum = list.reduce((a, d) => a + (isAll ? d.t : d.a), 0);
+    const multiSp = new Set(all.filter((x) => x.k === 'special').map((x) => x.l)).size > 1;
+    const head = isAll
+      ? `<colgroup><col class="c-name"><col class="c-biz"><col class="c-date">${kinds.map(() => '<col class="c-amt">').join('')}<col class="c-amt"></colgroup>
+         <thead><tr><th>가맹점</th><th>사업자번호</th><th>첫 결제일</th>${kinds.map(([, l]) => `<th class="num">${l}</th>`).join('')}<th class="num">합계</th></tr></thead>`
+      : kind === 'maint'
+        ? `<colgroup><col class="c-name"><col class="c-biz"><col class="c-amt"><col class="c-amt"><col class="c-amt"></colgroup>
+           <thead><tr><th>가맹점</th><th>사업자번호</th><th class="num">결제 건수</th><th class="num">결제 금액</th><th class="num">유지보수료</th></tr></thead>`
+        : `<colgroup><col class="c-name"><col class="c-biz"><col class="c-date"><col class="c-dev"><col class="c-amt"></colgroup>
+           <thead><tr><th>가맹점</th><th>사업자번호</th><th>첫 결제일</th><th>단말기</th><th class="num">${KL[kind]}</th></tr></thead>`;
+    const row = (d) => isAll
+      ? `<tr><td class="nm" title="${esc(d.m)}">${esc(d.m)}${d.n > 1 ? `<small class="ns-sub">설치 ${d.n}대</small>` : ''}${d.notes.length ? `<small class="ns-note">${esc(d.notes.join(' · '))}</small>` : ''}</td><td class="biz">${bizF(d.b)}</td><td class="dt">${dateF(d.f)}</td>${kinds.map(([k]) => `<td class="num">${amt(d.v[k])}</td>`).join('')}<td class="num"><b>${nW(d.t)}</b></td></tr>`
+      : kind === 'maint'
+        ? `<tr><td class="nm" title="${esc(d.m)}">${esc(d.m)}</td><td class="biz">${bizF(d.b)}</td><td class="num">${nW(d.pc)}</td><td class="num">${nW(d.pa)}</td><td class="num"><b>${nW(d.a)}</b></td></tr>`
+        : `<tr class="${d.a < 0 ? 'neg' : ''}"><td class="nm" title="${esc(d.m)}">${esc(d.m)}${multiSp && kind === 'special' ? `<small class="ns-sub">${esc(d.l)}</small>` : ''}${d.n ? `<small class="ns-note">${esc(d.n)}</small>` : ''}</td><td class="biz">${bizF(d.b)}</td><td class="dt">${dateF(d.f)}</td><td class="dev">${esc(d.d)}</td><td class="num"><b>${nW(d.a)}</b></td></tr>`;
+    box.innerHTML = `<div class="ns-sh"><h3>가맹점 상세</h3>${all.length ? '<button type="button" class="btn small" id="nsXls">⬇ 엑셀 받기</button>' : ''}</div>
+      ${tabs.length ? `<div class="ns-ktabs">${tabs.map(([k, l]) => `<button type="button" class="${k === kind ? 'on' : ''}" data-nk="${k}">${l}<small>${nW(k === 'all' ? merged.length : all.filter((d) => d.k === k).length)}</small></button>`).join('')}</div>
+      <div class="ns-dtool"><input type="search" id="nsQ" class="ns-search" placeholder="가맹점명 · 사업자번호${isAll || kind === 'maint' ? '' : ' · 단말기'}" value="${esc(q)}">
+        <span class="ns-dsum">${isAll ? '가맹점' : ''} ${nW(list.length)}${isAll ? '곳' : '건'} · 합계 <b>${nW(sum)}원</b></span></div>
+      <div class="ns-dwrap"><table class="tbl ns-dt ${isAll ? 'all' : ''}">${head}<tbody>
+        ${list.slice(0, limit).map(row).join('') || `<tr><td colspan="9" class="muted">찾는 가맹점이 없습니다</td></tr>`}
       </tbody></table></div>
-      <p class="muted small">${nW(list.length)}건 · 합계 ${nW(sum)}원${list.length > 500 ? ' · 화면에는 500건까지 보입니다 (전체는 엑셀로)' : ''}</p>` : '<p class="muted small">상세 내역이 없습니다.</p>'}`;
-    box.querySelectorAll('[data-nk]').forEach((b) => b.onclick = () => { kind = st.nsKind = b.dataset.nk; draw(); });
-    const qi = box.querySelector('#nsQ'); if (qi) qi.oninput = () => { q = qi.value.trim(); const pos = qi.selectionStart; draw(); const n = box.querySelector('#nsQ'); n.focus(); n.setSelectionRange(pos, pos); };
+      ${list.length > limit ? `<button type="button" class="ns-more" id="nsMore">더 보기 (${nW(limit)} / ${nW(list.length)})</button>` : ''}` : '<p class="muted small">상세 내역이 없습니다.</p>'}`;
+    box.querySelectorAll('[data-nk]').forEach((b) => b.onclick = () => { kind = st.nsKind = b.dataset.nk; limit = 200; draw(); });
+    const more = box.querySelector('#nsMore'); if (more) more.onclick = () => { limit += 500; draw(); };
+    const qi = box.querySelector('#nsQ'); if (qi) qi.oninput = () => { q = qi.value.trim(); limit = 200; const pos = qi.selectionStart; draw(); const n = box.querySelector('#nsQ'); n.focus(); n.setSelectionRange(pos, pos); };
     const xb = box.querySelector('#nsXls'); if (xb) xb.onclick = async () => {
       const X = await loadXLSX(), wb = X.utils.book_new();
-      for (const [k, l] of kinds) X.utils.book_append_sheet(wb, X.utils.json_to_sheet(all.filter((d) => d.k === k).map((d) => ({ 구분: d.l, 가맹점명: d.m, 사업자번호: d.b, 첫결제일: d.f, 단말기: d.d, 결제금액: d.pa, 결제건수: d.pc, 금액: d.a, 비고: d.n }))), l);
+      if (kinds.length > 1) X.utils.book_append_sheet(wb, X.utils.json_to_sheet(merged.map((x) => ({ 가맹점명: x.m, 사업자번호: bizF(x.b), 첫결제일: x.f, ...Object.fromEntries(kinds.map(([k, l]) => [l, x.v[k] || 0])), 합계: x.t, 비고: x.notes.join(' · ') }))), '전체');
+      for (const [k, l] of kinds) X.utils.book_append_sheet(wb, X.utils.json_to_sheet(all.filter((d) => d.k === k).map((d) => ({ 구분: d.l, 가맹점명: d.m, 사업자번호: bizF(d.b), 첫결제일: d.f, 단말기: d.d, 결제금액: d.pa, 결제건수: d.pc, 금액: d.a, 비고: d.n }))), l);
       X.writeFile(wb, `네이버정산_${code}_${r.month}.xlsx`);
     };
   };
@@ -2620,7 +2666,7 @@ async function naverAgencyView(el, code, { admin = false } = {}) {
 async function naverAdminView(el) {
   const { data: months, error } = await sb.from('naver_settle_months').select('*').order('month', { ascending: false });
   if (error) { el.innerHTML = '<div class="card empty">네이버 정산을 쓰려면 데이터베이스 변경(v30_naver_settle.sql)을 먼저 적용해야 합니다.</div>'; return; }
-  if (st.nsAg) { el.innerHTML = '<button type="button" class="link" id="nsBack">← 대리점 목록</button><div id="nsAgBox"></div>'; el.querySelector('#nsBack').onclick = () => { st.nsAg = null; render(); }; return naverAgencyView(el.querySelector('#nsAgBox'), st.nsAg, { admin: true }); }
+  if (st.nsAg) { el.innerHTML = '<button type="button" class="ns-back" id="nsBack">‹ 대리점 목록</button><div id="nsAgBox"></div>'; el.querySelector('#nsBack').onclick = () => { st.nsAg = null; render(); }; return naverAgencyView(el.querySelector('#nsAgBox'), st.nsAg, { admin: true }); }
   if (!months.some((m) => m.month === st.nsMon)) st.nsMon = months[0]?.month;
   const M = months.find((m) => m.month === st.nsMon);
   let rows = [];
@@ -2629,18 +2675,22 @@ async function naverAdminView(el) {
   const mine = st.nsMine && isSuper() ? new Set(agencies.filter((a) => !a.manager_id || a.manager_id === me.id).map((a) => String(a.code))) : null;
   const list = rows.filter((r) => (!q || `${r.agency_code}${r.name}${r.mgr}`.includes(q)) && (!mine || mine.has(r.agency_code))).sort((a, b) => b.final - a.final);
   const T = (k) => list.reduce((a, r) => a + (r[k] || 0), 0);
-  el.innerHTML = `${isSuper() ? `<section class="card sd-up ns-up"><h3>⬆ 네이버 정산 엑셀 올리기</h3>
+  el.innerHTML = `${isSuper() ? `<section class="card sd-up ns-up"><h3>네이버 정산 엑셀 올리기</h3>
       <label class="sd-drop" id="nsDrop"><input type="file" id="nsFile" accept=".xlsx,.xls" hidden><b>네이버에서 받은 정산 엑셀(전체 대리점) 1개를 올려 주세요</b><span>'집계' 시트와 가맹점 상세 시트를 읽어 대리점별로 나눕니다 · 올린 뒤 <b>공개</b>를 눌러야 대리점에 보입니다</span></label>
       <div id="nsPrev"></div></section>` : ''}
-    ${months.length ? `<div class="iss-tool"><div class="iss-chips"><select id="nsMon">${months.map((m) => `<option value="${m.month}" ${m.month === M.month ? 'selected' : ''}>${m.month} ${m.published ? '· 공개됨' : '· 비공개'}</option>`).join('')}</select>
-        <span class="ns-state ${M.published ? 'on' : ''}">${M.published ? `✅ 대리점 공개 중 (${ago(M.published_at)})` : '🔒 비공개 — 대리점에 안 보임'}</span>
-        ${isSuper() ? `<button type="button" class="btn small ${M.published ? '' : 'primary'}" id="nsPub">${M.published ? '공개 취소' : '대리점에 공개'}</button><button type="button" class="link danger" id="nsDel">이 달 삭제</button>` : ''}</div>
-      <div class="iss-sort">${isSuper() ? `<label class="small"><input type="checkbox" id="nsMine" ${st.nsMine ? 'checked' : ''}> 내 담당만</label>` : ''}<input type="search" id="nsQ" class="ac-q" placeholder="대리점·담당자 찾기" value="${esc(q)}"></div></div>
-      <p class="muted small">${esc(M.period)} · ${list.length}곳 · 지급 ${nW(T('pay'))} · 설치수수료 ${nW(T('inst_fee'))} · 장비값 −${nW(T('equip'))} · 조정 ${nSign(T('adj'))} · <b>최종 ${nW(T('final'))}원</b> (공급가액) · 부가세 포함 ${nW(list.reduce((a, r) => a + nsTot(r), 0))}원 · 포털 가입 대리점은 <b class="ns-portal">●</b></p>
+    ${months.length ? `<div class="ns-bar ns-mbar"><div class="ns-mleft"><select id="nsMon" class="ns-msel">${months.map((m) => `<option value="${m.month}" ${m.month === M.month ? 'selected' : ''}>${m.month.replace('-', '년 ')}월${m.published ? '' : ' (비공개)'}</option>`).join('')}</select>
+        <span class="ns-badge ${M.published ? 'on' : ''}">${M.published ? `공개 중 · ${ago(M.published_at)}` : '비공개 · 대리점에 안 보임'}</span>
+        ${isSuper() ? `<button type="button" class="btn small ${M.published ? '' : 'primary'}" id="nsPub">${M.published ? '공개 취소' : '대리점에 공개'}</button>` : ''}</div>
+      <div class="ns-mright">${isSuper() ? `<label class="ns-chk"><input type="checkbox" id="nsMine" ${st.nsMine ? 'checked' : ''}> 내 담당만</label>` : ''}<input type="search" id="nsQ" class="ns-search" placeholder="대리점·코드·담당자" value="${esc(q)}"></div></div>
+      <div class="ns-stats"><div><span>대리점</span><b>${list.length}곳</b><small>${esc(M.period)}</small></div>
+        <div><span>지급 + 설치수수료</span><b>${nW(T('pay') + T('inst_fee'))}</b><small>공급가액</small></div>
+        <div><span>장비값 상계</span><b class="minus">−${nW(T('equip') - T('adj'))}</b><small>조정 ${nSign(T('adj'))} 포함</small></div>
+        <div class="main"><span>최종 (부가세 포함)</span><b>${nW(list.reduce((a, r) => a + nsTot(r), 0))}</b><small>공급가액 ${nW(T('final'))}</small></div></div>
       <section class="card ns-list"><table class="tbl"><thead><tr><th>대리점</th><th>담당</th><th class="num">지급</th><th class="num">설치</th><th class="num">설치수수료</th><th class="num">장비값</th><th class="num">조정</th><th class="num">최종</th><th class="num">부가세 포함</th></tr></thead><tbody>
       ${list.map((r) => `<tr data-nsag="${esc(r.agency_code)}"><td>${portal.has(r.agency_code) ? '<b class="ns-portal">●</b> ' : ''}${esc(r.name)} <small class="muted">${esc(r.agency_code)}</small></td><td class="muted">${esc(r.mgr)}</td><td class="num">${nW(r.pay)}</td><td class="num">${nW(r.inst_units)}${r.inst_other ? `<small class="muted">+${r.inst_other}</small>` : ''}</td><td class="num">${nW(r.inst_fee)}</td><td class="num">−${nW(r.equip)}</td>
         <td class="num">${isSuper() ? `<button type="button" class="link" data-nsadj="${esc(r.agency_code)}" title="${esc(r.adj_note)}">${r.adj ? nSign(r.adj) : '＋'}</button>` : r.adj ? nSign(r.adj) : ''}</td><td class="num"><b class="${r.final < 0 ? 'down' : ''}">${nW(r.final)}</b></td><td class="num">${nW(nsTot(r))}</td></tr>`).join('') || '<tr><td colspan="9" class="muted">해당 대리점이 없습니다</td></tr>'}
-      </tbody></table></section>` : '<div class="card empty">아직 올린 네이버 정산이 없습니다.</div>'}`;
+      </tbody></table></section>
+      <p class="ns-foot"><b class="ns-portal">●</b> 포털 가입 대리점 · 줄을 누르면 대리점 화면 그대로 보입니다${isSuper() ? ' · <button type="button" class="link danger" id="nsDel">이 달 삭제</button>' : ''}</p>` : '<div class="card empty">아직 올린 네이버 정산이 없습니다.</div>'}`;
   const sel = el.querySelector('#nsMon'); if (sel) sel.onchange = () => { st.nsMon = sel.value; render(); };
   const qi = el.querySelector('#nsQ'); if (qi) qi.onchange = () => { st.nsQ = qi.value; render(); };
   const mi = el.querySelector('#nsMine'); if (mi) mi.onchange = () => { st.nsMine = mi.checked; render(); };
@@ -3696,7 +3746,7 @@ let pdfLibs = null;
 async function pdfKit() {
   if (!pdfLibs) {
     const [pl, fk, pf, df, font] = await Promise.all([import('https://esm.sh/pdf-lib@1.17.1'), import('https://esm.sh/@pdf-lib/fontkit@1.1.1'),
-      import('./pdffill.js?v=fc7e4ab'), import('./docfill.js?v=fc7e4ab'), fetch('fonts/kr.ttf').then((r) => r.arrayBuffer())]);
+      import('./pdffill.js?v=a3ac0db'), import('./docfill.js?v=a3ac0db'), fetch('fonts/kr.ttf').then((r) => r.arrayBuffer())]);
     pdfLibs = { lib: { PDFDocument: pl.PDFDocument, rgb: pl.rgb, fontkit: fk.default }, ...pf, docData: df.docData, font };
   }
   return pdfLibs;
@@ -3847,7 +3897,7 @@ function guideThenDownload(info, app, which) {
   const root = document.querySelector('#ag');
   (async () => {
     try {
-      const [S, bytes, V] = await Promise.all([guideSlides(info, app), buildPdfBytes('all', info, app), import('./viewer.js?v=fc7e4ab')]);
+      const [S, bytes, V] = await Promise.all([guideSlides(info, app), buildPdfBytes('all', info, app), import('./viewer.js?v=a3ac0db')]);
       const doc = await V.loadPdfBytes(bytes);
       const seal = info.corp_type === '법인' ? '법인인감' : '대표자 인감';
       root.innerHTML = `<div class="ag-key"><span><b>${seal}</b> 인감증명서와 같은 도장</span><span><b>계인</b> 2부 첫 장을 맞댄 경계에 반씩</span><span><b>간인</b> 쪽과 쪽 경계에 반씩</span></div>
@@ -4524,7 +4574,7 @@ function ctFindSignSpots(pages, agName) {
 
 // PDF 쪽들을 그리고(날인 위치 표시) 클릭 처리
 async function ctRenderPages(box, bytes, marks, { onPageClick, onMarkClick, sealUrl } = {}) {
-  const V = await import('./viewer.js?v=fc7e4ab');
+  const V = await import('./viewer.js?v=a3ac0db');
   const doc = await V.loadPdfBytes(bytes.slice());
   box.innerHTML = '';
   const width = Math.min(760, box.clientWidth || 760);
@@ -4666,7 +4716,7 @@ async function ctEditView(main) {
   };
   const findSign = async (auto) => {
     if (!bytes) return toast('계약서 PDF를 먼저 선택하세요.', true);
-    const V = await import('./viewer.js?v=fc7e4ab');
+    const V = await import('./viewer.js?v=a3ac0db');
     const code = c?.agency_code || f.querySelector('[name=agency_code]')?.value;
     const r = ctFindSignSpots(await V.pdfTextItems(await V.loadPdfBytes(bytes.slice())), code ? agencyName(code) : '');
     if (!r.mine.length) return toast(auto ? '서명란 “(인)”을 자동으로 찾지 못했습니다. 문서에서 도장 자리를 직접 눌러 주세요.' : '서명란 “(인)”을 찾지 못했습니다. 문서에서 직접 눌러 지정해 주세요.', true);
