@@ -1,7 +1,7 @@
 import { createClient } from 'https://esm.sh/@supabase/supabase-js@2.45.4';
 import { marked } from 'https://esm.sh/marked@12.0.2';
 import DOMPurify from 'https://esm.sh/dompurify@3.1.6';
-import { renderWorkbook, renderPdfThumb, loadPdfBytes, pdfTextItems } from './viewer.js?v=16aa674';
+import { renderWorkbook, renderPdfThumb, loadPdfBytes, pdfTextItems } from './viewer.js?v=99af857';
 
 const cfg = window.PORTAL_CONFIG || {};
 
@@ -342,11 +342,11 @@ function renderAuth(mode) {
 // ---------------- 본사 직원 초대 (총관리자) ----------------
 // Edge Function 'invite'가 계정을 본사 담당자로 만들고 초대 링크를 돌려줌 → 네이버웍스 메일·메신저로 전달
 function inviteHq() {
-  modal('본사 직원 초대', `<p class="hint">회사 메일로 초대 링크를 만듭니다. 받은 사람은 링크를 눌러 <b>비밀번호만 정하면</b> 바로 본사 담당자로 사용합니다. 담당 대리점은 [대리점 관리]에서 지정하세요.</p>
+  modal('본사 직원 초대', `<p class="hint">회사 메일로 <b>초대 메일을 바로 보냅니다.</b> 받은 사람은 메일의 버튼을 눌러 <b>비밀번호만 정하면</b> 바로 본사 담당자로 사용합니다. 담당 대리점은 [담당자 매핑]에서 지정하세요.</p>
     <label class="field"><span><em class="rq req">필수</em>이름</span><input name="name" required maxlength="30" autocomplete="off" placeholder="홍길동"></label>
     <label class="field"><span><em class="rq req">필수</em>회사 메일</span><input name="email" type="email" required autocomplete="off" placeholder="name@kicc.co.kr" pattern="[^@\\s]+@kicc\\.co\\.kr"></label>
     <label class="field"><span><em class="rq opt">선택</em>연락처</span><input name="phone" type="tel" autocomplete="off"></label>
-    <p class="muted small">이미 초대했는데 링크를 놓쳤다면 같은 메일로 다시 초대하면 새 링크가 만들어집니다.</p>`, async (v) => {
+    <p class="muted small">메일을 못 받았거나 링크가 만료됐다면 같은 메일로 다시 초대하면 새 메일이 갑니다.</p>`, async (v) => {
     const email = String(v.email || '').trim().toLowerCase();
     if (!/@kicc\.co\.kr$/.test(email)) throw new Error('회사 메일(@kicc.co.kr)만 초대할 수 있습니다.');
     const base = location.href.split(/[?#]/)[0];
@@ -354,16 +354,17 @@ function inviteHq() {
     let msg = data?.error;
     if (error && !msg) { try { msg = (await error.context?.json())?.error; } catch {} msg ||= /not found|404|Failed to send/i.test(error.message) ? '초대 기능(서버 함수 invite)이 아직 설치되지 않았습니다.' : error.message; }
     if (msg) throw new Error(msg);
-    setTimeout(() => inviteLinkDialog(data), 50);
+    if (data.sent) toast(`${data.name}님(${data.email})에게 초대 메일을 보냈습니다.`);
+    else setTimeout(() => inviteLinkDialog(data), 50);
     render();
   });
 }
 function inviteLinkDialog(d) {
   const site = location.href.split(/[?#]/)[0];
-  const body = `${d.name}님, KICC 파트너센터 본사 계정 초대입니다.\n\n아래 링크를 눌러 비밀번호를 정하면 바로 사용할 수 있습니다. (링크는 1시간 동안만 유효)\n${d.link}\n\n이후 접속 주소: ${site}\n아이디: ${d.email}`;
+  const body = `${d.name}님, KICC 파트너센터 본사 계정 초대입니다.\n\n아래 링크를 눌러 비밀번호를 정하면 바로 사용할 수 있습니다. (링크는 24시간 동안만 유효)\n${d.link}\n\n이후 접속 주소: ${site}\n아이디: ${d.email}`;
   const bg = document.createElement('div'); bg.className = 'modal-bg';
-  bg.innerHTML = `<div class="modal card inv-box"><h3>✅ 초대 링크를 만들었습니다</h3>
-    <p class="hint"><b>${esc(d.name)}</b> (${esc(d.email)}) — 아래 안내문을 복사해 <b>네이버웍스 메일이나 메신저</b>로 보내 주세요. 링크는 <b>1시간 동안만</b> 유효합니다. 지나면 같은 메일로 다시 초대하면 됩니다.</p>
+  bg.innerHTML = `<div class="modal card inv-box"><h3>✅ 초대 링크를 만들었습니다</h3>${d.mailError ? `<p class="hl small">메일 자동 발송이 안 돼서 링크로 대신 만들었습니다. (${esc(d.mailError)})</p>` : ''}
+    <p class="hint"><b>${esc(d.name)}</b> (${esc(d.email)}) — 아래 안내문을 복사해 <b>네이버웍스 메일이나 메신저</b>로 보내 주세요. 링크는 <b>24시간 동안만</b> 유효합니다. 지나면 같은 메일로 다시 초대하면 됩니다.</p>
     <textarea class="inv-txt" readonly rows="8">${esc(body)}</textarea>
     <div class="inv-act"><button type="button" class="btn primary" id="invCopy">안내문 복사</button><a class="btn" href="mailto:${encodeURIComponent(d.email)}?subject=${encodeURIComponent('[KICC 파트너센터] 본사 계정 초대')}&body=${encodeURIComponent(body)}">메일 앱으로 보내기</a><button type="button" class="btn" id="invClose">닫기</button></div></div>`;
   document.body.appendChild(bg);
@@ -537,10 +538,10 @@ async function render() {
   }
   // 본사: 공통 메뉴 + [본사 관리] 묶음 (누르면 바로 아래에 하위 메뉴)
   const HQ_TABS = [['inbox', '최근 문의', '💬', qCnt], ['board', '대리점별 게시판', '🗂'], ['files', '대리점 자료함', '📁'], ['issues', '기술 이슈', '🧰'], ['activity', '대리점 활동', '📊'], ['useract', '사용자 활동', '👤'], ['settle', '정산 자료', '💰'], ['onboarding', '개설 신청', '📝', obPending],
-    ['contracts', '전자계약', '✍️', ctCnt], ['users', '가입 승인', '🙋', pendingCnt], ['menus', '메뉴 권한', '🔐'], ['agencies', '대리점 관리', '🏢']].filter(([k]) => isSuper() || !['agencies', 'useract'].includes(k));
+    ['contracts', '전자계약', '✍️', ctCnt], ['users', '가입 승인', '🙋', pendingCnt], ['menus', '메뉴 권한', '🔐'], ['agencies', '대리점 관리', '🏢'], ['hqmap', '담당자 매핑', '🧭']].filter(([k]) => isSuper() || !['agencies', 'useract', 'hqmap'].includes(k));
   const inHq = isAdmin() && HQ_TABS.some(([k]) => k === st.tab);
   // 본사 관리 메뉴 묶음 (많아진 메뉴를 성격별로)
-  const HQ_GROUPS = [['소통', '💬', ['inbox', 'board', 'files']], ['대리점', '🏢', ['activity', 'useract', 'users', 'agencies', 'menus']],
+  const HQ_GROUPS = [['소통', '💬', ['inbox', 'board', 'files']], ['대리점', '🏢', ['activity', 'useract', 'users', 'agencies', 'hqmap', 'menus']],
     ['계약·정산', '✍️', ['onboarding', 'contracts', 'settle']], ['데이터', '🧰', ['issues']]]
     .map(([g, ic, ks]) => [g, ic, ks.map((k) => HQ_TABS.find((t) => t[0] === k)).filter(Boolean)]).filter(([, , items]) => items.length);
   const curGroup = HQ_GROUPS.find(([, , items]) => items.some(([k]) => k === st.tab));
@@ -643,6 +644,7 @@ async function render() {
     if (st.tab === 'agencies') return isSuper() ? await viewAgencies(main) : viewHome(main, { pendingCnt });
     if (st.tab === 'menus') return isAdmin() ? await viewMenus(main) : viewHome(main, { pendingCnt });
     if (st.tab === 'useract') return isSuper() ? await viewUserActivity(main) : viewHome(main, { pendingCnt });
+    if (st.tab === 'hqmap') return isSuper() ? await viewHqMap(main) : viewHome(main, { pendingCnt });
     if (st.tab === 'issues') return isAdmin() ? await viewIssues(main) : viewHome(main, { pendingCnt });
     if (st.tab === 'activity') return isAdmin() ? await viewActivity(main) : viewHome(main, { pendingCnt });
     if (st.tab === 'settle') return isAdmin() ? await viewSettleAdmin(main) : isOwner() ? await viewSettle(main) : viewHome(main, { pendingCnt });
@@ -1216,6 +1218,93 @@ async function viewFiles(main) {
 }
 
 // ---------------- 관리자: 가입 승인 ----------------
+// ---------------- 담당자 매핑 (총관리자) — 대리점코드 → 담당자·팀 (v33 hq_agency_map) ----------------
+// 본사 담당자는 이 표에서 자기 이름인 대리점을, 팀장(hq_leads)은 자기 팀 대리점을 봄. 여기서 고친 줄은 '고정'되어 네이버 정산을 올려도 바뀌지 않음
+async function viewHqMap(main) {
+  const [m, l, d, p] = await Promise.all([
+    sb.from('hq_agency_map').select('*').order('agency_code'),
+    sb.from('hq_leads').select('*').order('team'),
+    sb.from('agency_directory').select('code,name'),
+    sb.from('profiles').select('contact_name,role,status').in('role', ['manager', 'admin']),
+  ]);
+  if (m.error) { main.innerHTML = '<div class="card empty">담당자 매핑을 쓰려면 데이터베이스 변경(v33)을 먼저 적용해야 합니다.</div>'; return; }
+  const rows = m.data || [], leads = l.data || [], dir = new Map((d.data || []).map((x) => [String(x.code), x.name]));
+  agencies.forEach((a) => { if (!dir.has(String(a.code))) dir.set(String(a.code), a.name); });
+  rows.forEach((r) => { if (!dir.has(r.agency_code)) dir.set(r.agency_code, ''); });
+  const joined = new Set((p.data || []).filter((x) => x.status === 'approved').map((x) => x.contact_name));
+  // 담당자 목록: 매핑에 있는 이름 + 이번에 새로 추가한 이름(st.hmExtra)
+  const extra = st.hmExtra || [];
+  const mgrTeam = new Map();
+  rows.forEach((r) => { if (r.mgr_name && !mgrTeam.has(r.mgr_name)) mgrTeam.set(r.mgr_name, r.team); });
+  extra.forEach(([n, t]) => { if (!mgrTeam.has(n)) mgrTeam.set(n, t); });
+  const teams = [...new Set([...mgrTeam.values(), ...leads.map((x) => x.team), '채널영업1팀', '채널영업2팀'].filter(Boolean))].sort();
+  const cnt = (n) => rows.filter((r) => r.mgr_name === n).length;
+  const unmapped = [...dir.keys()].filter((c) => !rows.some((r) => r.agency_code === c)).sort((a, b) => Number(a) - Number(b));
+  const sel = st.hmSel || '__all';   // '__all' 전체 · '__none' 미지정 · 담당자 이름
+  const q = st.hmQ || '';
+  const list = sel === '__none' ? unmapped.map((c) => ({ agency_code: c, mgr_name: '', team: '', src_month: '' }))
+    : rows.filter((r) => sel === '__all' || r.mgr_name === sel);
+  const title = sel === '__all' ? `전체 매핑 ${rows.length}곳` : sel === '__none' ? `담당자 없는 대리점 ${unmapped.length}곳` : `${sel} · ${mgrTeam.get(sel) || ''}`;
+  const targets = [...mgrTeam.keys()].sort((a, b) => (mgrTeam.get(a) || '').localeCompare(mgrTeam.get(b) || '') || a.localeCompare(b));
+  main.innerHTML = `<div class="iss-head"><div><h2>🧭 담당자 매핑</h2><p>왼쪽에서 담당자를 고르고, 오른쪽에서 대리점을 체크해 <b>다른 담당자에게 옮기면</b> 됩니다. 본사 직원은 자기 이름의 대리점을, 👑 팀장은 팀 전체를 봅니다. 여기서 옮긴 대리점은 고정되어 네이버 정산을 올려도 바뀌지 않습니다.</p></div></div>
+    <div class="hm2">
+      <aside class="card hm2-side">
+        <button type="button" class="hm2-it ${sel === '__all' ? 'on' : ''}" data-hs="__all"><span>전체</span><small>${rows.length}</small></button>
+        <button type="button" class="hm2-it warn ${sel === '__none' ? 'on' : ''}" data-hs="__none"><span>담당자 없음</span><small>${unmapped.length}</small></button>
+        ${teams.map((t) => { const lead = leads.find((x) => x.team === t); const ms = targets.filter((n) => mgrTeam.get(n) === t);
+          return `<div class="hm2-team"><div class="hm2-th"><b>${esc(t)}</b>${lead ? `<button type="button" class="hm2-lead" data-hlead="${esc(t)}" title="팀장 — 팀 전체를 봅니다 (눌러서 변경)">👑 ${esc(lead.name)}</button>` : `<button type="button" class="link small" data-hlead="${esc(t)}">팀장 지정</button>`}</div>
+          ${ms.map((n) => `<button type="button" class="hm2-it ${sel === n ? 'on' : ''}" data-hs="${esc(n)}"><span>${esc(n)}${joined.has(n) ? ' <i class="hm2-on" title="사이트 가입함">●</i>' : ''}</span><small>${cnt(n)}</small></button>`).join('') || '<p class="muted small" style="margin:4px 10px">담당자 없음</p>'}</div>`; }).join('')}
+        <button type="button" class="btn small block" id="hmNewMgr" style="margin-top:10px">＋ 담당자 추가</button>
+        <p class="muted small hm2-legend">● 사이트 가입함 · 👑 팀장</p>
+      </aside>
+      <section class="card hm2-main">
+        <div class="hm2-head"><h3>${esc(title)}</h3><input type="search" id="hmQ" class="ns-search" placeholder="코드·대리점명 찾기" value="${esc(q)}"></div>
+        <div class="hm2-bar"><label class="hm2-all"><input type="checkbox" id="hmAll"> 전체 선택</label>
+          <span class="hm2-move" hidden><b id="hmN">0</b>곳을 <select id="hmTo"><option value="">— 옮길 담당자 —</option>${teams.map((t) => `<optgroup label="${esc(t)}">${targets.filter((n) => mgrTeam.get(n) === t).map((n) => `<option ${n === sel ? 'disabled' : ''}>${esc(n)}</option>`).join('')}</optgroup>`).join('')}${sel !== '__none' ? '<option value="__none">담당자 없음으로 빼기</option>' : ''}</select>
+          <button type="button" class="btn small primary" id="hmGo">옮기기</button></span></div>
+        <div class="hm2-list">${list.map((r) => `<label class="hm2-row" data-hm="${esc(r.agency_code)}"><input type="checkbox" class="hm-ck"><span class="hm2-code">${esc(r.agency_code)}</span><span class="hm2-name">${esc(dir.get(r.agency_code) || '')}</span>
+            ${sel === '__all' ? `<span class="hm2-who">${esc(r.mgr_name)}</span>` : ''}${r.locked ? '<span class="hm2-lock" title="본사 지정 — 정산을 올려도 안 바뀜">🔒</span>' : ''}</label>`).join('') || '<p class="muted" style="padding:16px">대리점이 없습니다.</p>'}</div>
+      </section>
+    </div>`;
+  const qi = main.querySelector('#hmQ');
+  const filt = () => { st.hmQ = qi.value; const k = qi.value.replace(/\s/g, '').toLowerCase();
+    main.querySelectorAll('.hm2-row').forEach((r) => { r.hidden = !!k && !r.textContent.replace(/\s/g, '').toLowerCase().includes(k); }); upd(); };
+  const cks = () => [...main.querySelectorAll('.hm2-row:not([hidden]) .hm-ck:checked')].map((c) => c.closest('.hm2-row').dataset.hm);
+  const upd = () => { const n = cks().length; main.querySelector('.hm2-move').hidden = !n; main.querySelector('#hmN').textContent = n; };
+  liveSearch(qi, filt); filt();
+  main.querySelectorAll('.hm-ck').forEach((c) => c.onchange = upd);
+  main.querySelector('#hmAll').onchange = (e) => { main.querySelectorAll('.hm2-row:not([hidden]) .hm-ck').forEach((c) => { c.checked = e.target.checked; }); upd(); };
+  main.querySelectorAll('[data-hs]').forEach((b) => b.onclick = () => { st.hmSel = b.dataset.hs; st.hmQ = ''; render(); });
+  main.querySelector('#hmGo').onclick = async () => {
+    const codes = cks(), to = main.querySelector('#hmTo').value;
+    if (!to) return fail(new Error('옮길 담당자를 골라 주세요.'));
+    try {
+      if (to === '__none') {
+        if (!confirm(`${codes.length}곳을 담당자 없음으로 뺄까요? 해당 본사 직원이 이 대리점들을 못 보게 됩니다.`)) return;
+        const { error } = await sb.from('hq_agency_map').delete().in('agency_code', codes); if (error) throw error;
+      } else {
+        const now = new Date().toISOString();
+        const { error } = await sb.from('hq_agency_map').upsert(codes.map((c) => ({ agency_code: c, mgr_name: to, team: mgrTeam.get(to) || '', src_month: '본사 지정', locked: true, updated_at: now })));
+        if (error) throw error;
+      }
+      toast(`${codes.length}곳을 ${to === '__none' ? '담당자 없음으로' : to + ' 담당으로'} 옮겼습니다.`); render();
+    } catch (e) { fail(e); }
+  };
+  main.querySelector('#hmNewMgr').onclick = () => modal('담당자 추가', `<p class="hint">새 담당자를 목록에 추가합니다. 추가한 뒤 '담당자 없음'이나 다른 담당자 목록에서 대리점을 체크해 옮기면 됩니다. 이름은 초대할 때 적는 이름과 같아야 합니다.</p>
+      <label class="field"><span>이름</span><input name="name" required autocomplete="off"></label>
+      <label class="field"><span>팀</span><select name="team">${teams.map((t) => `<option>${esc(t)}</option>`).join('')}</select></label>`, async (v) => {
+    const n = v.name.trim(); if (!n) throw new Error('이름을 넣어 주세요.');
+    st.hmExtra = [...extra, [n, v.team]]; st.hmSel = '__none'; render();
+  });
+  main.querySelectorAll('[data-hlead]').forEach((b) => b.onclick = () => { const t = b.dataset.hlead, cur = leads.find((x) => x.team === t);
+    modal(`${t} 팀장`, `<p class="hint">팀장은 ${esc(t)} 대리점 전체를 봅니다. 이름은 초대할 때 적는 이름과 같아야 합니다.</p>
+      <label class="field"><span>팀장 이름</span><input name="name" value="${esc(cur?.name || '')}" autocomplete="off" placeholder="비우면 팀장 지정 해제"></label>`, async (v) => {
+      if (cur) { const { error } = await sb.from('hq_leads').delete().eq('name', cur.name); if (error) throw error; }
+      const n = String(v.name || '').trim();
+      if (n) { const { error } = await sb.from('hq_leads').upsert({ name: n, team: t }); if (error) throw error; }
+      toast('저장했습니다.'); render(); }); });
+}
+
 async function viewUsers(main) {
   const { data: users, error } = await sb.from('profiles').select('*').order('created_at', { ascending: false });
   if (error) throw error;
@@ -1380,7 +1469,7 @@ async function viewMenus(main) {
     applyTo(trs, (tr) => { tr.querySelector(`input[data-k="${k}"]`).checked = v; }, `${sel.length ? '선택한' : '보이는'} 대리점의 '${label}' 메뉴를 ${v ? '켤까요' : '끌까요'}?`);
   });
   const q = main.querySelector('.mn-q');
-  q.oninput = () => { const t = agNorm(q.value); rowsAll().forEach((tr) => { tr.hidden = !agMatch(tr.dataset.code, tr.cells[1].textContent.replace(/^\s*\S+\s*/, ''), t); }); sync(); };
+  liveSearch(q, () => { const t = agNorm(q.value); rowsAll().forEach((tr) => { tr.hidden = !agMatch(tr.dataset.code, tr.cells[1].textContent.replace(/^\s*\S+\s*/, ''), t); }); sync(); });
   q.dataset.enh = '1';
 }
 
@@ -2668,10 +2757,13 @@ async function viewSettleAdmin(main) {
 }
 
 // ---------- 네이버 커넥트 정산 (v30) ----------
-const NS_KINDS = [['install', '설치수수료'], ['excellent', '우수·부스팅'], ['special', '특별 인센티브'], ['maint', '유지보수료']];
+const NS_KINDS = [['ded', '설치·장비 정산'], ['install', '설치수수료'], ['excellent', '우수·부스팅'], ['special', '특별 인센티브'], ['maint', '유지보수료']];
 const nW = (n) => `${Math.round(Number(n) || 0).toLocaleString('ko-KR')}`;
 // 부가세: 지급분은 네이버 집계의 부가세 그대로, 설치수수료·장비값·조정은 10%
-const nsVat = (r) => (r.pay_vat ?? Math.round(r.pay * 0.1)) + Math.round(((r.inst_fee || 0) - (r.equip || 0) + (r.adj || 0)) * 0.1);
+// 설치수수료 − 장비값: 지급차감 파일이 반영된 달(v35)은 실제 차감 금액 + 차감 파일에 없는 장비(결합 세트 등)의 설치수수료
+const nsDed = (r) => r.ded != null;
+const nsInst = (r) => nsDed(r) ? (r.ded || 0) + (r.inst_rest || 0) : (r.inst_fee || 0) - (r.equip || 0);
+const nsVat = (r) => (r.pay_vat ?? Math.round(r.pay * 0.1)) + Math.round((nsInst(r) + (r.adj || 0)) * 0.1);
 const nsTot = (r) => (r.final || 0) + nsVat(r);
 const nSign = (n) => (n > 0 ? '+' : n < 0 ? '−' : '') + nW(Math.abs(n));
 // 네이버 정산은 아직 미리보기에서만 (실서비스 배포 전 확인 중) — 실서비스에서는 기존 '정산 파일'만
@@ -2680,6 +2772,99 @@ const settleSeg = (cur) => !NS_ON ? '' : `<div class="ns-tabs">${[['naver', '네
 const bindSettleSeg = (el) => el.querySelectorAll('[data-sseg]').forEach((b) => b.onclick = () => { st.sSeg = b.dataset.sseg; render(); });
 let nsXLSX = null;
 const loadXLSX = async () => (nsXLSX ||= await import('https://cdn.sheetjs.com/xlsx-0.20.3/package/xlsx.mjs'));
+
+// 정산 엑셀 내려받기 (서식 포함 — ExcelJS)
+let nsExcelJS = null;
+const loadExcelJS = () => nsExcelJS ||= new Promise((ok, no) => {
+  if (window.ExcelJS) return ok(window.ExcelJS);
+  const s = document.createElement('script'); s.src = 'https://cdn.jsdelivr.net/npm/exceljs@4.4.0/dist/exceljs.min.js';
+  s.onload = () => ok(window.ExcelJS); s.onerror = () => { nsExcelJS = null; no(new Error('엑셀 도구를 불러오지 못했습니다. 잠시 후 다시 눌러 주세요.')); };
+  document.head.appendChild(s);
+});
+// 화면 '항목별 내역'과 같은 줄 [항목, 대상, 금액]
+const nsSumRows = (r) => [
+  ...(r.items || []).filter((i) => i.amt).map((i) => [i.label, i.round ? `${i.round}차` : i.cnt ? `${i.cnt}곳` : '', Math.round(i.amt)]),
+  ...(nsDed(r)
+    ? [...(r.ded_n || r.ded ? [['설치수수료·장비값 정산 (Npay 단독)', `${r.ded_n}대`, r.ded]] : []), ...(r.inst_rest ? [['설치수수료 (결합 세트 등)', '', r.inst_rest]] : [])]
+    : r.inst_fee || r.inst_units ? [['설치수수료', `${r.inst_units}대`, r.inst_fee], ['장비값 상계', `${r.inst_units}대 × 305,000`, -r.equip]] : []),
+  ...(r.adj ? [['본사 조정', r.adj_note || '', r.adj]] : [])];
+async function nsExport(btn, { r, code, all, merged, kinds }) {
+  const t0 = btn.textContent; btn.disabled = true; btn.textContent = '만드는 중…';
+  try {
+    const EJ = await loadExcelJS(), wb = new EJ.Workbook();
+    wb.creator = 'KICC 파트너센터'; wb.created = new Date();
+    const ml = `${r.month.slice(0, 4)}년 ${Number(r.month.slice(5))}월`, nm = r.name || agencyName(code);
+    const NAVY = 'FF1F3A5F', GRAY = 'FFF3F5F8', BLUE = 'FFE8F0FB', LINE = { style: 'thin', color: { argb: 'FFD0D6DE' } };
+    const MON = '#,##0;[Red]-#,##0', FONT = { name: '맑은 고딕', size: 10 };
+    const bizF = (b) => { const d = String(b || '').replace(/\D/g, ''); return d.length === 10 ? `${d.slice(0, 3)}-${d.slice(3, 5)}-${d.slice(5)}` : String(b || ''); };
+    const dF = (f) => (f ? String(f).replace(/-/g, '.') : '');
+    const sheetName = (l) => l.replace(/[\\/?*[\]:]/g, '·').slice(0, 31);
+    // 표 하나: 제목 2줄 + 머리글 + 데이터 + 합계
+    const table = (title, cols, data, { sumCols = [], note = '' } = {}) => {
+      const ws = wb.addWorksheet(sheetName(title), { views: [{ state: 'frozen', ySplit: 4 }], pageSetup: { orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, paperSize: 9 } });
+      ws.columns = cols.map((c) => ({ key: c.k, width: c.w }));
+      ws.mergeCells(1, 1, 1, cols.length); ws.getCell(1, 1).value = `${nm} (${code}) · ${ml} 네이버 커넥트 정산 — ${title}`;
+      ws.getCell(1, 1).font = { ...FONT, size: 13, bold: true, color: { argb: NAVY } };
+      ws.mergeCells(2, 1, 2, cols.length); ws.getCell(2, 1).value = note || `${data.length.toLocaleString('ko-KR')}건 · 금액은 공급가액(부가세 별도), 원`;
+      ws.getCell(2, 1).font = { ...FONT, color: { argb: 'FF6B7280' } };
+      const hr = ws.getRow(4); cols.forEach((c, i) => { const x = hr.getCell(i + 1); x.value = c.h; x.font = { ...FONT, bold: true, color: { argb: 'FFFFFFFF' } }; x.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: NAVY } }; x.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true }; x.border = { top: LINE, bottom: LINE, left: LINE, right: LINE }; });
+      hr.height = 22;
+      data.forEach((d, n) => {
+        const row = ws.getRow(5 + n);
+        cols.forEach((c, i) => {
+          const x = row.getCell(i + 1); x.value = d[c.k] ?? ''; x.font = FONT; x.border = { top: LINE, bottom: LINE, left: LINE, right: LINE };
+          if (c.money) { x.numFmt = MON; x.alignment = { horizontal: 'right' }; } else if (c.num) { x.numFmt = '#,##0'; x.alignment = { horizontal: 'right' }; } else x.alignment = { horizontal: c.center ? 'center' : 'left', vertical: 'middle' };
+          if (n % 2) x.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: GRAY } };
+        });
+      });
+      const last = 4 + data.length;
+      if (data.length) ws.autoFilter = { from: { row: 4, column: 1 }, to: { row: last, column: cols.length } };
+      if (sumCols.length) {
+        const tr = ws.getRow(last + 1);
+        cols.forEach((c, i) => {
+          const x = tr.getCell(i + 1); const L = ws.getColumn(i + 1).letter;
+          if (i === 0) x.value = '합계';
+          else if (sumCols.includes(c.k)) { x.value = data.length ? { formula: `SUBTOTAL(9,${L}5:${L}${last})`, result: data.reduce((a, d) => a + (Number(d[c.k]) || 0), 0) } : 0; x.numFmt = c.num ? '#,##0' : MON; x.alignment = { horizontal: 'right' }; }
+          x.font = { ...FONT, bold: true }; x.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: BLUE } }; x.border = { top: { style: 'medium', color: { argb: NAVY } }, bottom: LINE, left: LINE, right: LINE };
+        });
+      }
+      return ws;
+    };
+    // ① 정산 요약
+    const ws = wb.addWorksheet('정산 요약', { pageSetup: { orientation: 'portrait', fitToPage: true, fitToWidth: 1, fitToHeight: 0, paperSize: 9 } });
+    ws.columns = [{ width: 38 }, { width: 22 }, { width: 18 }];
+    ws.mergeCells('A1:C1'); ws.getCell('A1').value = `네이버 커넥트 정산 내역서 — ${ml}`; ws.getCell('A1').font = { ...FONT, size: 15, bold: true, color: { argb: NAVY } };
+    [['대리점', `${nm} (${code})`], ['정산 기준', ml + ' 실적'], ['내려받은 날', todayStr().replace(/-/g, '.')]].forEach(([k, v], i) => {
+      const row = ws.getRow(3 + i); row.getCell(1).value = k; row.getCell(1).font = { ...FONT, bold: true, color: { argb: 'FF6B7280' } }; ws.mergeCells(3 + i, 2, 3 + i, 3); row.getCell(2).value = v; row.getCell(2).font = FONT;
+    });
+    const H = ws.getRow(7); ['항목', '대상', '금액 (원)'].forEach((h, i) => { const x = H.getCell(i + 1); x.value = h; x.font = { ...FONT, bold: true, color: { argb: 'FFFFFFFF' } }; x.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: NAVY } }; x.alignment = { horizontal: 'center' }; x.border = { top: LINE, bottom: LINE, left: LINE, right: LINE }; });
+    const SR = nsSumRows(r), tail = [['최종 금액 (공급가액)', '', r.final, 'tot'], ['부가세', '10%', nsVat(r), ''], ['최종 받으신 금액 (부가세 포함)', '', nsTot(r), 'main']];
+    [...SR.map((x) => [...x, '']), ...tail].forEach(([a, b, c, cls], i) => {
+      const row = ws.getRow(8 + i); [a, b, c].forEach((v, j) => { const x = row.getCell(j + 1); x.value = v; x.font = { ...FONT, bold: !!cls, size: cls === 'main' ? 12 : 10, color: { argb: cls === 'main' ? NAVY : 'FF111827' } }; x.border = { top: cls ? { style: 'medium', color: { argb: NAVY } } : LINE, bottom: LINE, left: LINE, right: LINE }; if (j === 2) { x.numFmt = MON; x.alignment = { horizontal: 'right' }; } if (cls) x.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: BLUE } }; });
+    });
+    const nr = 8 + SR.length + tail.length + 1;
+    ws.mergeCells(nr, 1, nr, 3); ws.getCell(nr, 1).value = '※ 이미 지급된 내역입니다. 금액은 공급가액 기준이며, 부가세는 별도로 표시했습니다.'; ws.getCell(nr, 1).font = { ...FONT, color: { argb: 'FF6B7280' } };
+    if (nsDed(r)) { ws.mergeCells(nr + 1, 1, nr + 1, 3); ws.getCell(nr + 1, 1).value = '※ 설치수수료·장비값 정산: 장비 1대마다 설치수수료에서 장비값(30.5만 원)을 상계한 실제 지급·차감 금액입니다 (선결제 장비는 상계 없음).'; ws.getCell(nr + 1, 1).font = { ...FONT, color: { argb: 'FF6B7280' } }; ws.getCell(nr + 1, 1).alignment = { wrapText: true }; ws.getRow(nr + 1).height = 30; }
+    // ② 가맹점별 합계
+    if (kinds.length > 1) table('가맹점별 합계', [{ k: 'm', h: '가맹점명', w: 30 }, { k: 'b', h: '사업자번호', w: 14, center: true }, { k: 'f', h: '첫 결제일', w: 12, center: true },
+      ...kinds.map(([k, l]) => ({ k, h: l, w: 15, money: true })), { k: 't', h: '합계', w: 15, money: true }, { k: 'n', h: '비고', w: 40 }],
+      merged.map((x) => ({ m: x.m, b: bizF(x.b), f: dF(x.f), ...Object.fromEntries(kinds.map(([k]) => [k, x.v[k] || 0])), t: x.t, n: x.notes.join(' · ') })), { sumCols: [...kinds.map(([k]) => k), 't'], note: `가맹점 ${merged.length.toLocaleString('ko-KR')}곳 · 사업자번호 기준으로 항목을 합친 금액, 공급가액 원` });
+    // ③ 항목별 상세
+    for (const [k, l] of kinds) {
+      const L = all.filter((d) => d.k === k);
+      if (k === 'ded') table(l, [{ k: 'm', h: '가맹점명', w: 30 }, { k: 'b', h: '사업자번호', w: 14, center: true }, { k: 'f', h: '첫 결제일', w: 12, center: true }, { k: 'd', h: '단말기 번호', w: 20 },
+        { k: 'p', h: '결제 방식', w: 10, center: true }, { k: 'i', h: '설치 여부', w: 10, center: true }, { k: 'a', h: '지급·차감 금액', w: 16, money: true }, { k: 'n', h: '사유·비고', w: 34 }],
+        L.map((d) => ({ m: d.m, b: bizF(d.b), f: dF(d.f), d: d.d, p: d.p ? `${d.p}결제` : '', i: d.i, a: d.a, n: d.nn })), { sumCols: ['a'], note: `${L.length.toLocaleString('ko-KR')}대 · 설치수수료(27만/25만) − 장비값(30.5만) 상계 후 금액, 공급가액 원 · 미설치는 장비값 전액 차감` });
+      else if (k === 'maint') table(l, [{ k: 'm', h: '가맹점명', w: 30 }, { k: 'b', h: '사업자번호', w: 14, center: true }, { k: 'pc', h: '결제 건수', w: 12, num: true }, { k: 'pa', h: '결제 금액', w: 16, money: true }, { k: 'a', h: '유지보수료', w: 14, money: true }],
+        L.map((d) => ({ m: d.m, b: bizF(d.b), pc: d.pc || 0, pa: d.pa || 0, a: d.a })), { sumCols: ['pc', 'pa', 'a'] });
+      else table(l, [{ k: 'l', h: '구분', w: 22 }, { k: 'm', h: '가맹점명', w: 30 }, { k: 'b', h: '사업자번호', w: 14, center: true }, { k: 'f', h: '첫 결제일', w: 12, center: true }, { k: 'd', h: '단말기 번호', w: 20 }, { k: 'a', h: '금액', w: 14, money: true }, { k: 'n', h: '비고', w: 30 }],
+        L.map((d) => ({ l: d.l, m: d.m, b: bizF(d.b), f: dF(d.f), d: d.d, a: d.a, n: d.n })), { sumCols: ['a'] });
+    }
+    const buf = await wb.xlsx.writeBuffer();
+    const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }));
+    a.download = `네이버커넥트정산_${nm.replace(/[\\/:*?"<>|]/g, '')}_${r.month}.xlsx`; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+  } catch (e) { fail(e); } finally { btn.disabled = false; btn.textContent = t0; }
+}
 
 // 한 대리점의 네이버 정산 (대리점 대표자 화면 · 본사 대리점 상세 공용)
 async function naverAgencyView(el, code, { admin = false } = {}) {
@@ -2694,17 +2879,22 @@ async function naverAgencyView(el, code, { admin = false } = {}) {
   el.innerHTML = `<div class="ns-bar"><div class="ns-who">${admin ? `<b>${esc(r.name || agencyName(code))}</b><span>${esc(code)}</span>${r.mgr ? `<span>담당 ${esc(r.mgr)}</span>` : ''}` : `<b>${esc(ml(r.month))} 정산</b>`}</div>
       <div class="ns-mnav"><button type="button" class="ns-arrow" data-nsgo="1" ${rows[idx + 1] ? '' : 'disabled'} aria-label="이전 달">‹</button>
       <select id="nsMonth" class="ns-msel">${rows.map((x) => `<option value="${x.month}" ${x.month === r.month ? 'selected' : ''}>${ml(x.month)}</option>`).join('')}</select>
-      <button type="button" class="ns-arrow" data-nsgo="-1" ${idx > 0 ? '' : 'disabled'} aria-label="다음 달">›</button></div></div>
+      <button type="button" class="ns-arrow" data-nsgo="-1" ${idx > 0 ? '' : 'disabled'} aria-label="다음 달">›</button>
+      <button type="button" class="btn small ns-xls" id="nsXlsTop" disabled>⬇ 엑셀 내려받기</button></div></div>
     <div class="ns-cards">
       <div class="ns-card main"><span>최종 받으신 금액 (부가세 포함)</span><b>${nW(nsTot(r))}원</b><small>공급가액 ${nW(r.final)} + 부가세 ${nW(nsVat(r))}</small></div>
-      <div class="ns-card"><span>지급 합계</span><b>${nW(r.pay + r.inst_fee)}원</b><small>인센티브·유지보수료·설치수수료</small></div>
-      <div class="ns-card"><span>장비값 상계</span><b class="minus">−${nW(r.equip - r.adj)}원</b><small>설치 ${nW(r.inst_units)}대 × 30.5만${r.adj ? ` · 할인 ${nW(r.adj)}` : ''}</small></div>
+      ${nsDed(r) ? `<div class="ns-card"><span>인센티브·유지보수료</span><b>${nW(r.pay)}원</b><small>네이버 지급 (공급가액)</small></div>
+      <div class="ns-card"><span>설치수수료·장비값 정산</span><b class="${nsInst(r) < 0 ? 'minus' : ''}">${nSign(nsInst(r))}원</b><small>Npay 단독 ${nW(r.ded_n)}대 ${nSign(r.ded)}${r.inst_rest ? ` · 결합 세트 등 ${nSign(r.inst_rest)}` : ''}</small></div>`
+      : `<div class="ns-card"><span>지급 합계</span><b>${nW(r.pay + r.inst_fee)}원</b><small>인센티브·유지보수료·설치수수료</small></div>
+      <div class="ns-card"><span>장비값 상계</span><b class="minus">−${nW(r.equip - r.adj)}원</b><small>설치 ${nW(r.inst_units)}대 × 30.5만${r.adj ? ` · 할인 ${nW(r.adj)}` : ''}</small></div>`}
     </div>
     <p class="ns-prev">이미 지급된 내역입니다.${prev ? ` 전월(${ml(prev.month)}) ${nW(prev.final)}원 대비 <b class="${r.final >= prev.final ? 'up' : 'down'}">${nSign(r.final - prev.final)}원</b> (공급가액)` : ''}</p>
     <section class="card ns-sec"><div class="ns-sh"><h3>항목별 내역</h3><span class="ns-pill">${esc(ml(r.month))}</span></div>
       <table class="tbl ns-tbl"><thead><tr><th>항목</th><th>대상</th><th class="num">금액(공급가액)</th></tr></thead><tbody>
       ${(r.items || []).filter((i) => i.amt).map((i) => `<tr><td>${esc(i.label)}</td><td class="muted">${i.round ? `${i.round}차` : i.cnt ? `${nW(i.cnt)}곳` : ''}</td><td class="num">${nW(i.amt)}</td></tr>`).join('')}
-      ${r.inst_fee || r.inst_units ? `<tr><td>설치수수료</td><td class="muted">${nW(r.inst_units)}대${r.inst_other ? ` · 회수/예외 ${r.inst_other}건` : ''}</td><td class="num">${nW(r.inst_fee)}</td></tr>
+      ${nsDed(r) ? `${r.ded_n || r.ded ? `<tr class="${r.ded < 0 ? 'minus' : ''}"><td>설치수수료·장비값 정산 (Npay 단독)</td><td class="muted">${nW(r.ded_n)}대</td><td class="num">${nSign(r.ded)}</td></tr>` : ''}
+      ${r.inst_rest ? `<tr><td>설치수수료 (결합 세트 등)</td><td class="muted"></td><td class="num">${nW(r.inst_rest)}</td></tr>` : ''}`
+      : r.inst_fee || r.inst_units ? `<tr><td>설치수수료</td><td class="muted">${nW(r.inst_units)}대${r.inst_other ? ` · 회수/예외 ${r.inst_other}건` : ''}</td><td class="num">${nW(r.inst_fee)}</td></tr>
       <tr class="minus"><td>장비값 상계</td><td class="muted">${nW(r.inst_units)}대 × 305,000</td><td class="num">−${nW(r.equip)}</td></tr>` : ''}
       ${r.adj ? `<tr><td>본사 조정</td><td class="muted">${esc(r.adj_note || '')}</td><td class="num">${nSign(r.adj)}</td></tr>` : ''}
       <tr class="tot"><td>최종 (공급가액)</td><td></td><td class="num">${nW(r.final)}</td></tr>
@@ -2715,9 +2905,20 @@ async function naverAgencyView(el, code, { admin = false } = {}) {
   el.querySelector('#nsMonth').onchange = (e) => { st[key] = e.target.value; render(); };
   el.querySelectorAll('[data-nsgo]').forEach((b) => b.onclick = () => { const t = rows[idx + Number(b.dataset.nsgo)]; if (t) { st[key] = t.month; render(); } });
   const { data: det } = await sb.from('naver_settle_detail').select('rows').eq('month', r.month).eq('agency_code', code).maybeSingle();
-  const all = det?.rows || [], box = el.querySelector('#nsDet');
-  const kinds = NS_KINDS.filter(([k]) => all.some((d) => d.k === k));
-  const KL = Object.fromEntries(NS_KINDS);
+  let all = det?.rows || [];
+  const box = el.querySelector('#nsDet');
+  // 지급차감 반영 달: Npay 단독 장비는 네이버 설치수수료 대신 실제 지급차감 금액(장비 1대씩)으로 보여 줌
+  if (nsDed(r)) {
+    const [{ data: dd }, { data: dv }] = await Promise.all([
+      sb.from('naver_settle_ded').select('rows').eq('month', r.month).eq('agency_code', code).maybeSingle(),
+      sb.from('naver_ded_dev').select('dev').eq('agency_code', code).limit(20000)]);
+    const devs = new Set((dv || []).map((x) => x.dev));
+    const st2 = (x) => [x.p ? `${x.p}결제` : '', x.i, x.n].filter(Boolean).join(' · ');
+    all = [...(dd?.rows || []).map((x) => ({ k: 'ded', l: '설치·장비 정산', m: x.m, b: x.b, f: x.f, d: x.d, a: x.a, n: st2(x), p: x.p, i: x.i, nn: x.n, sd: x.sd })),
+      ...all.filter((d) => d.k !== 'install' || !devs.has(d.d))];
+  }
+  const kinds = NS_KINDS.filter(([k]) => all.some((d) => d.k === k)).map(([k, l]) => [k, k === 'install' && nsDed(r) ? '설치수수료(결합 세트 등)' : l]);
+  const KL = Object.fromEntries(kinds);
   // 전체: 사업자번호(없으면 가맹점명) 기준으로 항목을 한 줄에 합침
   const merged = (() => {
     const g = new Map();
@@ -2727,7 +2928,7 @@ async function naverAgencyView(el, code, { admin = false } = {}) {
       if (d.f && (!x.f || d.f < x.f)) x.f = d.f;
       x.v[d.k] = (x.v[d.k] || 0) + d.a; x.t += d.a;
       if (d.k === 'install' && (d.a === 270000 || d.a === 250000)) x.n++;
-      if (d.n) x.notes.push(d.n);
+      const nt = d.k === 'ded' ? d.nn : d.n; if (nt) x.notes.push(nt);
     }
     return [...g.values()].sort((a, b) => b.t - a.t);
   })();
@@ -2755,7 +2956,7 @@ async function naverAgencyView(el, code, { admin = false } = {}) {
       : kind === 'maint'
         ? `<tr><td class="nm" title="${esc(d.m)}">${esc(d.m)}</td><td class="biz">${bizF(d.b)}</td><td class="num">${nW(d.pc)}</td><td class="num">${nW(d.pa)}</td><td class="num"><b>${nW(d.a)}</b></td></tr>`
         : `<tr class="${d.a < 0 ? 'neg' : ''}"><td class="nm" title="${esc(d.m)}">${esc(d.m)}${multiSp && kind === 'special' ? `<small class="ns-sub">${esc(d.l)}</small>` : ''}${d.n ? `<small class="ns-note">${esc(d.n)}</small>` : ''}</td><td class="biz">${bizF(d.b)}</td><td class="dt">${dateF(d.f)}</td><td class="dev">${esc(d.d)}</td><td class="num"><b>${nW(d.a)}</b></td></tr>`;
-    const html = `<div class="ns-sh"><h3>가맹점 상세</h3>${all.length ? '<button type="button" class="btn small" id="nsXls">⬇ 엑셀 받기</button>' : ''}</div>
+    const html = `<div class="ns-sh"><h3>가맹점 상세</h3>${all.length ? '<button type="button" class="btn small" id="nsXls">⬇ 엑셀 내려받기</button>' : ''}</div>
       ${tabs.length ? `<div class="ns-ktabs">${tabs.map(([k, l]) => `<button type="button" class="${k === kind ? 'on' : ''}" data-nk="${k}">${l}<small>${nW(k === 'all' ? merged.length : all.filter((d) => d.k === k).length)}</small></button>`).join('')}</div>
       <div class="ns-dtool"><input type="search" id="nsQ" class="ns-search" placeholder="가맹점명 · 사업자번호${isAll || kind === 'maint' ? '' : ' · 단말기'}" value="${esc(q)}">
         <span class="ns-dsum">${isAll ? '가맹점' : ''} ${nW(list.length)}${isAll ? '곳' : '건'} · 합계 <b>${nW(sum)}원</b></span></div>
@@ -2767,15 +2968,11 @@ async function naverAgencyView(el, code, { admin = false } = {}) {
     if (partial) { swapParts(box, html, ['.ns-dsum', '.ns-dwrap', '.ns-morebox']); more(); return; }
     box.innerHTML = html; more();
     box.querySelectorAll('[data-nk]').forEach((b) => b.onclick = () => { kind = st.nsKind = b.dataset.nk; limit = 200; draw(); });
-    const qi = box.querySelector('#nsQ'); if (qi) qi.oninput = () => { q = qi.value.trim(); limit = 200; draw(true); };
-    const xb = box.querySelector('#nsXls'); if (xb) xb.onclick = async () => {
-      const X = await loadXLSX(), wb = X.utils.book_new();
-      if (kinds.length > 1) X.utils.book_append_sheet(wb, X.utils.json_to_sheet(merged.map((x) => ({ 가맹점명: x.m, 사업자번호: bizF(x.b), 첫결제일: x.f, ...Object.fromEntries(kinds.map(([k, l]) => [l, x.v[k] || 0])), 합계: x.t, 비고: x.notes.join(' · ') }))), '전체');
-      for (const [k, l] of kinds) X.utils.book_append_sheet(wb, X.utils.json_to_sheet(all.filter((d) => d.k === k).map((d) => ({ 구분: d.l, 가맹점명: d.m, 사업자번호: bizF(d.b), 첫결제일: d.f, 단말기: d.d, 결제금액: d.pa, 결제건수: d.pc, 금액: d.a, 비고: d.n }))), l);
-      X.writeFile(wb, `네이버정산_${code}_${r.month}.xlsx`);
-    };
+    liveSearch(box.querySelector('#nsQ'), (e) => { q = e.target.value.trim(); limit = 200; draw(true); });
+    const xb = box.querySelector('#nsXls'); if (xb) xb.onclick = () => nsExport(xb, { r, code, all, merged, kinds });
   };
   draw();
+  const xt = el.querySelector('#nsXlsTop'); if (xt) { xt.disabled = false; xt.onclick = () => nsExport(xt, { r, code, all, merged, kinds }); }
 }
 
 // 본사: 월별 업로드 · 공개 · 대리점 목록
@@ -2786,33 +2983,36 @@ async function naverAdminView(el) {
   if (!months.some((m) => m.month === st.nsMon)) st.nsMon = months[0]?.month;
   const M = months.find((m) => m.month === st.nsMon);
   let rows = [];
-  if (M) { const r = await sb.from('naver_settle').select('month,agency_code,name,team,mgr,pay,pay_vat,inst_units,inst_other,inst_fee,equip,adj,adj_note,final').eq('month', M.month).order('agency_code'); rows = r.data || []; }
+  if (M) { const r = await sb.from('naver_settle').select('month,agency_code,name,team,mgr,pay,pay_vat,inst_units,inst_other,inst_fee,equip,adj,adj_note,final,ded,ded_n,inst_rest').eq('month', M.month).order('agency_code'); rows = r.data || []; }
   const q = (st.nsQ || '').trim(), portal = new Set(agencies.map((a) => String(a.code)));
   const mine = st.nsMine && isSuper() ? new Set(agencies.filter((a) => !a.manager_id || a.manager_id === me.id).map((a) => String(a.code))) : null;
   const list = rows.filter((r) => (!q || `${r.agency_code}${r.name}${r.mgr}`.includes(q)) && (!mine || mine.has(r.agency_code))).sort((a, b) => b.final - a.final);
   const T = (k) => list.reduce((a, r) => a + (r[k] || 0), 0);
-  el.innerHTML = `${isSuper() ? `<section class="card sd-up ns-up"><h3>네이버 정산 엑셀 올리기</h3>
-      <label class="sd-drop" id="nsDrop"><input type="file" id="nsFile" accept=".xlsx,.xls" hidden><b>네이버에서 받은 정산 엑셀(전체 대리점) 1개를 올려 주세요</b><span>'집계' 시트와 가맹점 상세 시트를 읽어 대리점별로 나눕니다 · 올린 뒤 <b>공개</b>를 눌러야 대리점에 보입니다</span></label>
+  const TI = list.reduce((a, r) => a + nsInst(r), 0);
+  el.innerHTML = `${isSuper() ? `<section class="card sd-up ns-up"><h3>정산 엑셀 올리기</h3>
+      <div class="ns-ups"><label class="sd-drop" id="nsDrop"><input type="file" id="nsFile" accept=".xlsx,.xls" hidden><b>① 네이버 정산 엑셀 (매달)</b><span>네이버에서 받은 전체 대리점 파일 · '집계'·가맹점 상세 시트를 대리점별로 나눕니다</span></label>
+      <label class="sd-drop" id="nsDedDrop"><input type="file" id="nsDedFile" accept=".xlsx,.xls" hidden><b>② 설치수수료 지급차감 엑셀</b><span>'Npay connect 설치수수료 정산 … 지급차감분' 최신본 · 지급일이 지난 <b>확정분만</b> 달마다 반영 (예정분 제외)</span></label></div>
+      <p class="muted small">올린 뒤 <b>공개</b>를 눌러야 대리점(대표자)에게 보입니다.</p>
       <div id="nsPrev"></div></section>` : ''}
     ${months.length ? `<div class="ns-bar ns-mbar"><div class="ns-mleft"><select id="nsMon" class="ns-msel">${months.map((m) => `<option value="${m.month}" ${m.month === M.month ? 'selected' : ''}>${m.month.replace('-', '년 ')}월${m.published ? '' : ' (비공개)'}</option>`).join('')}</select>
         <span class="ns-badge ${M.published ? 'on' : ''}">${M.published ? `공개 중 · ${ago(M.published_at)}` : '비공개 · 대리점에 안 보임'}</span>
         ${isSuper() ? `<button type="button" class="btn small ${M.published ? '' : 'primary'}" id="nsPub">${M.published ? '공개 취소' : '대리점에 공개'}</button>` : ''}</div>
       <div class="ns-mright">${isSuper() ? `<label class="ns-chk"><input type="checkbox" id="nsMine" ${st.nsMine ? 'checked' : ''}> 내 담당만</label>` : ''}<input type="search" id="nsQ" class="ns-search" placeholder="대리점·코드·담당자" value="${esc(q)}"></div></div>
       <div class="ns-stats"><div><span>대리점</span><b>${list.length}곳</b><small>${esc(M.period)}</small></div>
-        <div><span>지급 + 설치수수료</span><b>${nW(T('pay') + T('inst_fee'))}</b><small>공급가액</small></div>
-        <div><span>장비값 상계</span><b class="minus">−${nW(T('equip') - T('adj'))}</b><small>조정 ${nSign(T('adj'))} 포함</small></div>
+        <div><span>인센티브·유지보수료</span><b>${nW(T('pay'))}</b><small>네이버 지급 · 공급가액</small></div>
+        <div><span>설치수수료·장비값</span><b class="${TI < 0 ? 'minus' : ''}">${nSign(TI + T('adj'))}</b><small>${M.ded_date ? `지급차감 ${esc(M.ded_date.slice(2).replace(/-/g, '.'))} 정산분 반영` : '대수 × 30.5만 추정 (차감 파일 미반영)'}${T('adj') ? ` · 조정 ${nSign(T('adj'))}` : ''}</small></div>
         <div class="main"><span>최종 (부가세 포함)</span><b>${nW(list.reduce((a, r) => a + nsTot(r), 0))}</b><small>공급가액 ${nW(T('final'))}</small></div></div>
-      <section class="card ns-list"><table class="tbl"><thead><tr><th>대리점</th><th>담당</th><th class="num">지급</th><th class="num">설치</th><th class="num">설치수수료</th><th class="num">장비값</th><th class="num">조정</th><th class="num">최종</th><th class="num">부가세 포함</th></tr></thead><tbody>
-      ${list.map((r) => `<tr data-nsag="${esc(r.agency_code)}"><td>${portal.has(r.agency_code) ? '<b class="ns-portal">●</b> ' : ''}${esc(r.name)} <small class="muted">${esc(r.agency_code)}</small></td><td class="muted">${esc(r.mgr)}</td><td class="num">${nW(r.pay)}</td><td class="num">${nW(r.inst_units)}${r.inst_other ? `<small class="muted">+${r.inst_other}</small>` : ''}</td><td class="num">${nW(r.inst_fee)}</td><td class="num">−${nW(r.equip)}</td>
-        <td class="num">${isSuper() ? `<button type="button" class="link" data-nsadj="${esc(r.agency_code)}" title="${esc(r.adj_note)}">${r.adj ? nSign(r.adj) : '＋'}</button>` : r.adj ? nSign(r.adj) : ''}</td><td class="num"><b class="${r.final < 0 ? 'down' : ''}">${nW(r.final)}</b></td><td class="num">${nW(nsTot(r))}</td></tr>`).join('') || '<tr><td colspan="9" class="muted">해당 대리점이 없습니다</td></tr>'}
+      <section class="card ns-list"><table class="tbl"><thead><tr><th>대리점</th><th>담당</th><th class="num">인센티브·유지보수</th><th class="num">대수</th><th class="num">설치수수료·장비값</th><th class="num">조정</th><th class="num">최종</th><th class="num">부가세 포함</th></tr></thead><tbody>
+      ${list.map((r) => `<tr data-nsag="${esc(r.agency_code)}"><td>${portal.has(r.agency_code) ? '<b class="ns-portal">●</b> ' : ''}${esc(r.name)} <small class="muted">${esc(r.agency_code)}</small></td><td class="muted">${esc(r.mgr)}</td><td class="num">${nW(r.pay)}</td><td class="num">${nW(nsDed(r) ? r.ded_n : r.inst_units)}</td><td class="num">${nSign(nsInst(r))}</td>
+        <td class="num">${isSuper() ? `<button type="button" class="link" data-nsadj="${esc(r.agency_code)}" title="${esc(r.adj_note)}">${r.adj ? nSign(r.adj) : '＋'}</button>` : r.adj ? nSign(r.adj) : ''}</td><td class="num"><b class="${r.final < 0 ? 'down' : ''}">${nW(r.final)}</b></td><td class="num">${nW(nsTot(r))}</td></tr>`).join('') || '<tr><td colspan="8" class="muted">해당 대리점이 없습니다</td></tr>'}
       </tbody></table></section>
       <p class="ns-foot"><b class="ns-portal">●</b> 포털 가입 대리점 · 줄을 누르면 대리점 화면 그대로 보입니다${isSuper() ? ' · <button type="button" class="link danger" id="nsDel">이 달 삭제</button>' : ''}</p>` : '<div class="card empty">아직 올린 네이버 정산이 없습니다.</div>'}`;
   const sel = el.querySelector('#nsMon'); if (sel) sel.onchange = () => { st.nsMon = sel.value; render(); };
   // 검색: 다시 그리지 않고 줄만 숨김 (한글 입력 중에도 바로 걸러짐)
-  const qi = el.querySelector('#nsQ'); if (qi) qi.oninput = () => {
+  const qi = el.querySelector('#nsQ'); if (qi) liveSearch(qi, () => {
     st.nsQ = qi.value; const k = qi.value.replace(/\s/g, '').toLowerCase();
     el.querySelectorAll('[data-nsag]').forEach((tr) => { tr.hidden = !!k && !tr.textContent.replace(/\s/g, '').toLowerCase().includes(k); });
-  };
+  });
   const mi = el.querySelector('#nsMine'); if (mi) mi.onchange = () => { st.nsMine = mi.checked; render(); };
   el.querySelectorAll('[data-nsag]').forEach((tr) => tr.onclick = (e) => { if (e.target.closest('[data-nsadj]')) return; st.nsAg = tr.dataset.nsag; st[`nsM_${st.nsAg}`] = M.month; render(); });
   el.querySelectorAll('[data-nsadj]').forEach((b) => b.onclick = () => {
@@ -2835,10 +3035,38 @@ async function naverAdminView(el) {
   };
   const inp = el.querySelector('#nsFile'), drop = el.querySelector('#nsDrop');
   if (!inp) return;
+  // ② 지급차감 엑셀: 확정분만 실적월(지급일 두 달 전)에 붙임
+  const dInp = el.querySelector('#nsDedFile'), dDrop = el.querySelector('#nsDedDrop');
+  const takeDed = async (file) => {
+    const pv = el.querySelector('#nsPrev'); pv.innerHTML = '<p class="muted">지급차감 엑셀 읽는 중… (20MB 파일은 30초 정도 걸립니다)</p>';
+    try {
+      const [X, { parseNaverDed, saveNaverDed }] = await Promise.all([loadXLSX(), import('./naver-ded.js?v=99af857')]);
+      const P = parseNaverDed(X, await file.arrayBuffer(), todayStr());
+      const has = new Set(months.map((m) => m.month)), dF = (d) => d.slice(2).replace(/-/g, '.');
+      pv.innerHTML = `<div class="ns-pv"><b>지급차감 파일</b> · 장비 ${nW(P.devs.size)}대 · 시트 ${P.sheets.map((x) => `${esc(x.name)} ${nW(x.rows)}건`).join(' · ')}
+        <table class="tbl ns-pvt"><thead><tr><th>지급일</th><th>실적월</th><th class="num">대리점</th><th class="num">대수</th><th class="num">금액(공급가액)</th><th>반영</th></tr></thead><tbody>
+        ${P.months.map((M) => `<tr><td>${dF(M.pay_date)}</td><td>${M.month}</td><td class="num">${nW(M.agencies.length)}</td><td class="num">${nW(M.rows)}</td><td class="num">${nSign(M.amt)}</td><td>${has.has(M.month) ? '<b class="up">반영</b>' : '<span class="muted">네이버 정산 없음 → 건너뜀</span>'}</td></tr>`).join('')}
+        ${P.skipped.map((x) => `<tr class="muted"><td>${dF(x.pay_date)}</td><td>-</td><td></td><td class="num">${nW(x.rows)}</td><td class="num">${nSign(x.amt)}</td><td>${esc(x.why)} → 제외</td></tr>`).join('')}
+        </tbody></table>
+        <p class="muted small">반영하는 달은 '설치수수료 − 대수×30.5만' 대신 이 파일의 실제 금액을 씁니다. 차감 파일에 없는 장비(결합 세트 등)의 설치수수료는 네이버 금액 그대로 더합니다. 공개 상태는 바뀌지 않습니다.</p>
+        <button type="button" class="btn primary" id="nsDedSave">반영하기</button></div>`;
+      pv.querySelector('#nsDedSave').onclick = async (e) => {
+        const btn = e.target; btn.disabled = true;
+        try {
+          const log = await saveNaverDed(sb, P, { file: file.name, onStep: (t) => { btn.textContent = t; } });
+          toast(`지급차감 반영 완료 — ${log.filter((x) => x.applied).map((x) => x.month).join(', ')}`); render();
+        } catch (er) { fail(er); btn.disabled = false; btn.textContent = '다시 반영'; }
+      };
+    } catch (er) { pv.innerHTML = `<p class="hl">엑셀을 읽지 못했습니다: ${esc(er.message || er)}</p>`; }
+  };
+  dInp.onchange = () => { if (dInp.files[0]) takeDed(dInp.files[0]); dInp.value = ''; };
+  dDrop.ondragover = (e) => { e.preventDefault(); dDrop.classList.add('over'); };
+  dDrop.ondragleave = () => dDrop.classList.remove('over');
+  dDrop.ondrop = (e) => { e.preventDefault(); dDrop.classList.remove('over'); if (e.dataTransfer.files[0]) takeDed(e.dataTransfer.files[0]); };
   const take = async (file) => {
     const pv = el.querySelector('#nsPrev'); pv.innerHTML = '<p class="muted">엑셀 읽는 중… (큰 파일은 10초 정도 걸립니다)</p>';
     try {
-      const [X, { parseNaverSettle }] = await Promise.all([loadXLSX(), import('./naver-settle.js')]);
+      const [X, { parseNaverSettle }] = await Promise.all([loadXLSX(), import('./naver-settle.js?v=99af857')]);
       const P = parseNaverSettle(X, await file.arrayBuffer()), A = Object.values(P.agencies);
       const S = (k) => A.reduce((a, x) => a + (x[k] || 0), 0), old = months.find((m) => m.month === P.month);
       pv.innerHTML = `<div class="ns-pv"><b>${P.month}</b> (${esc(P.period)}) · 대리점 ${A.length}곳 · 가맹점 상세 ${nW(P.detail.length)}건
@@ -2860,6 +3088,7 @@ async function naverAdminView(el) {
           const flush = async () => { if (!batch.length) return; const r = await sb.from('naver_settle_detail').insert(batch); if (r.error) throw r.error; done += batch.length; btn.textContent = `상세 저장 ${done}/${by.size}`; batch = []; size = 0; };
           for (const [code, rs] of by) { batch.push({ month: P.month, agency_code: code, rows: rs }); size += rs.length; if (size > 6000) await flush(); }
           await flush();
+          await sb.rpc('naver_ded_finish', { m: P.month });   // 이미 올린 지급차감이 있으면 이 달에 다시 반영
           toast(`${P.month} 저장 완료 — 확인 후 '대리점에 공개'를 눌러 주세요.`); st.nsMon = P.month; render();
         } catch (er) { fail(er); btn.disabled = false; btn.textContent = '다시 저장'; }
       };
@@ -3296,7 +3525,7 @@ function rankMapDialog(done) {
   const apply = () => { const t = rkNorm(q.value); box.querySelectorAll('.rkm-row').forEach((el) => { el.hidden = !((filter === 'all' || el.dataset.s === filter) && (!t || el.dataset.q.includes(t))); });
     document.querySelectorAll('[data-rkf]').forEach((b) => b.classList.toggle('on', b.dataset.rkf === filter)); };
   document.querySelectorAll('[data-rkf]').forEach((b) => b.onclick = () => { filter = b.dataset.rkf; apply(); });
-  q.oninput = apply; apply();
+  liveSearch(q, apply); apply();
   return w;
 }
 
@@ -3362,6 +3591,17 @@ function rankCard(snap) {
     <div class="rk-foot"><span>🔒 대리점에게는 본인 순위만 보임 (이름은 가림)</span>${isSuper() ? '<button type="button" class="link" data-rkpaste>갱신</button>' : ''}</div></div>`;
 }
 // 검색창은 그대로 두고 결과 부분만 바꿔 끼움 — 한글 입력(조합) 중에 입력칸을 다시 그리면 글자가 깨져 검색이 안 됨
+// 한글 입력 안전 검색: 글자를 조합하는 동안에는 화면을 건드리지 않고, 한 글자가 완성될 때마다 검색
+// (조합 중 화면을 바꾸면 'ㅈㅜㅈㅓㅁ'처럼 자모가 풀어짐 — 사이트의 모든 즉시 검색칸은 이것을 씀)
+function liveSearch(inp, fn) {
+  if (!inp) return;
+  inp._ls = fn;   // 같은 칸에 다시 연결하면 처리 함수만 바꿈 (이벤트 중복 방지)
+  if (inp._lsOn) return; inp._lsOn = true;
+  let comp = false;
+  inp.addEventListener('compositionstart', () => { comp = true; });
+  inp.addEventListener('compositionend', (e) => { comp = false; inp._ls(e); });
+  inp.addEventListener('input', (e) => { if (comp || e.isComposing) return; inp._ls(e); });
+}
 function swapParts(box, html, sels) {
   const t = document.createElement('div'); t.innerHTML = html;
   for (const sel of sels) { const a = box.querySelector(sel), b = t.querySelector(sel); if (a && b) a.replaceWith(b); }
@@ -3373,11 +3613,11 @@ function bindRank(root) {
   box.querySelectorAll('[data-rkv]').forEach((b) => b.onclick = () => { st.rkView = b.dataset.rkv; redraw(); });
   box.querySelectorAll('[data-rkall]').forEach((b) => b.onclick = () => { st.rkAll = !st.rkAll; redraw(); });
   const q = box.querySelector('.rk-q');
-  if (q) q.oninput = () => {
+  if (q) liveSearch(q, () => {
     st.rkQ = q.value;
     swapParts(box, rankCard(rankSnap), ['.rk-ours', '.rk-list', '.rk-foot']);
     bindRank(root);   // 바뀐 부분의 버튼 다시 연결 (검색창은 그대로)
-  };
+  });
   const sel = box.querySelector('[data-rkag]'); if (sel) sel.onchange = () => { st.rkAg = sel.value; redraw(); };
   box.querySelectorAll('[data-rkmode]').forEach((b) => b.onclick = () => { st.rkMode = b.dataset.rkmode; box.innerHTML = myRankCard(myRank); bindRank(root); });
   box.querySelectorAll('[data-rkmap]').forEach((b) => b.onclick = () => rankMapDialog(redraw));
@@ -3877,7 +4117,7 @@ let pdfLibs = null;
 async function pdfKit() {
   if (!pdfLibs) {
     const [pl, fk, pf, df, font] = await Promise.all([import('https://esm.sh/pdf-lib@1.17.1'), import('https://esm.sh/@pdf-lib/fontkit@1.1.1'),
-      import('./pdffill.js?v=16aa674'), import('./docfill.js?v=16aa674'), fetch('fonts/kr.ttf').then((r) => r.arrayBuffer())]);
+      import('./pdffill.js?v=99af857'), import('./docfill.js?v=99af857'), fetch('fonts/kr.ttf').then((r) => r.arrayBuffer())]);
     pdfLibs = { lib: { PDFDocument: pl.PDFDocument, rgb: pl.rgb, fontkit: fk.default }, ...pf, docData: df.docData, font };
   }
   return pdfLibs;
@@ -4028,7 +4268,7 @@ function guideThenDownload(info, app, which) {
   const root = document.querySelector('#ag');
   (async () => {
     try {
-      const [S, bytes, V] = await Promise.all([guideSlides(info, app), buildPdfBytes('all', info, app), import('./viewer.js?v=16aa674')]);
+      const [S, bytes, V] = await Promise.all([guideSlides(info, app), buildPdfBytes('all', info, app), import('./viewer.js?v=99af857')]);
       const doc = await V.loadPdfBytes(bytes);
       const seal = info.corp_type === '법인' ? '법인인감' : '대표자 인감';
       root.innerHTML = `<div class="ag-key"><span><b>${seal}</b> 인감증명서와 같은 도장</span><span><b>계인</b> 2부 첫 장을 맞댄 경계에 반씩</span><span><b>간인</b> 쪽과 쪽 경계에 반씩</span></div>
@@ -4707,7 +4947,7 @@ function ctFindSignSpots(pages, agName) {
 
 // PDF 쪽들을 그리고(날인 위치 표시) 클릭 처리
 async function ctRenderPages(box, bytes, marks, { onPageClick, onMarkClick, sealUrl } = {}) {
-  const V = await import('./viewer.js?v=16aa674');
+  const V = await import('./viewer.js?v=99af857');
   const doc = await V.loadPdfBytes(bytes.slice());
   box.innerHTML = '';
   const width = Math.min(760, box.clientWidth || 760);
@@ -4849,7 +5089,7 @@ async function ctEditView(main) {
   };
   const findSign = async (auto) => {
     if (!bytes) return toast('계약서 PDF를 먼저 선택하세요.', true);
-    const V = await import('./viewer.js?v=16aa674');
+    const V = await import('./viewer.js?v=99af857');
     const code = c?.agency_code || f.querySelector('[name=agency_code]')?.value;
     const r = ctFindSignSpots(await V.pdfTextItems(await V.loadPdfBytes(bytes.slice())), code ? agencyName(code) : '');
     if (!r.mine.length) return toast(auto ? '서명란 “(인)”을 자동으로 찾지 못했습니다. 문서에서 도장 자리를 직접 눌러 주세요.' : '서명란 “(인)”을 찾지 못했습니다. 문서에서 직접 눌러 지정해 주세요.', true);
@@ -5220,7 +5460,7 @@ function agSearchify(sel) {
     if (sel.value !== prev) { prev = sel.value; sel.dispatchEvent(new Event('change', { bubbles: true })); }
   };
   inp.onfocus = () => { inp.select(); cur = Math.max(0, [...sel.options].filter((o) => o.value).findIndex((o) => o.value === sel.value)); draw(''); };
-  inp.oninput = (e) => { e.stopPropagation(); cur = 0; draw(agNorm(inp.value)); };
+  liveSearch(inp, (e) => { e.stopPropagation?.(); cur = 0; draw(agNorm(inp.value)); });
   inp.onchange = (e) => e.stopPropagation(); // 검색칸 자체 변경은 바깥 화면에 알리지 않음(값은 select로만)
   inp.onblur = () => setTimeout(() => { list.hidden = true; inp.value = label(); }, 120);
   inp.onkeydown = (e) => {
@@ -5238,8 +5478,8 @@ function agFilterify(pickBox) {
   if (pickBox.dataset.enh) return; pickBox.dataset.enh = '1';
   const inp = document.createElement('input'); Object.assign(inp, { type: 'text', autocomplete: 'off', className: 'agc-filter', placeholder: '코드 또는 대리점명으로 찾기 (전체 선택·해제는 보이는 대리점에만 적용)' });
   pickBox.parentNode.insertBefore(inp, pickBox);
-  inp.oninput = () => { const q = agNorm(inp.value);
-    pickBox.querySelectorAll('label').forEach((l) => { const c = l.querySelector('input'); l.hidden = !agMatch(c?.value, l.textContent, q); }); };
+  liveSearch(inp, () => { const q = agNorm(inp.value);
+    pickBox.querySelectorAll('label').forEach((l) => { const c = l.querySelector('input'); l.hidden = !agMatch(c?.value, l.textContent, q); }); });
   inp.onkeydown = (e) => { if (e.key === 'Enter') e.preventDefault(); };
 }
 const agEnhance = () => {
