@@ -1,7 +1,7 @@
 import { createClient } from './vendor/supabase.js';   // 외부 CDN 대신 사이트에 둔 사본 (보안: 공급망)
 import { marked } from './vendor/marked.js';
 import DOMPurify from './vendor/purify.js';
-import { renderWorkbook, renderPdfThumb, loadPdfBytes, pdfTextItems } from './viewer.js?v=6706f37';
+import { renderWorkbook, renderPdfThumb, loadPdfBytes, pdfTextItems } from './viewer.js?v=b05d1ab';
 
 const cfg = window.PORTAL_CONFIG || {};
 
@@ -3170,7 +3170,7 @@ async function naverAgencyView(el, code, { admin = false } = {}) {
       <div class="ns-mnav"><button type="button" class="ns-arrow" data-nsgo="1" ${rows[idx + 1] ? '' : 'disabled'} aria-label="이전 달">‹</button>
       <select id="nsMonth" class="ns-msel">${rows.map((x) => `<option value="${x.month}" ${x.month === r.month ? 'selected' : ''}>${ml(x.month)}</option>`).join('')}</select>
       <button type="button" class="ns-arrow" data-nsgo="-1" ${idx > 0 ? '' : 'disabled'} aria-label="다음 달">›</button>
-      <button type="button" class="btn small ns-xls" id="nsXlsTop" disabled>엑셀 내려받기</button></div></div>
+      <button type="button" class="btn small ns-xls" id="nsXlsTop" disabled>엑셀 내려받기</button>${rows.some(nsDed) ? '<button type="button" class="btn small ns-xls" id="nsDedXls" title="이 대리점의 지급차감 내역 전체(모든 지급일)">지급차감 전체 내역</button>' : ''}</div></div>
     <div class="ns-cards">
       <div class="ns-card main"><span>최종 받으신 금액 (부가세 포함)</span><b>${nW(nsTot(r))}원</b><small>공급가액 ${nW(r.final)} + 부가세 ${nW(nsVat(r))}</small></div>
       ${nsDed(r) ? `<div class="ns-card"><span>인센티브·유지보수료</span><b>${nW(r.pay)}원</b><small>네이버 지급 (공급가액)</small></div>
@@ -3193,6 +3193,18 @@ async function naverAgencyView(el, code, { admin = false } = {}) {
     ${trend.length > 1 ? `<section class="card ns-sec"><div class="ns-sh"><h3>월별 최종 금액</h3><span class="muted small">공급가액</span></div><div class="ns-bars">${trend.map((x) => `<div class="${x.month === r.month ? 'on' : ''}" title="${ml(x.month)} ${nW(x.final)}원"><i style="height:${Math.max(2, Math.round(Math.abs(x.final) / mx * 80))}px" class="${x.final < 0 ? 'neg' : ''}"></i><small>${Number(x.month.slice(5))}월</small></div>`).join('')}</div></section>` : ''}
     <section class="card ns-sec" id="nsDet"><h3>가맹점 상세</h3><div class="muted small">불러오는 중…</div></section>`;
   el.querySelector('#nsMonth').onchange = (e) => { st[key] = e.target.value; render(); };
+  const dx = el.querySelector('#nsDedXls');
+  if (dx) dx.onclick = async () => {   // 지급차감 원본 파일에서 이 대리점 줄만 뽑아 둔 엑셀 (지급차감 엑셀 반영 때 생성, 12/21)
+    const t0 = dx.textContent; dx.disabled = true; dx.textContent = '받는 중…';
+    try {
+      const res = await fetch(await signedUrl(`${code}/settle/naver-ded.xlsx`));
+      if (!res.ok) throw new Error('아직 지급차감 내역 파일이 없습니다.');
+      const a = document.createElement('a'); a.href = URL.createObjectURL(await res.blob());
+      a.download = `네이버_지급차감내역_${(r.name || agencyName(code) || code).replace(/[\\/:*?"<>|]/g, '')}.xlsx`;
+      document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(a.href), 5000);
+    } catch { toast('아직 지급차감 내역 파일이 없습니다. 본사에 문의해 주세요.'); }
+    dx.disabled = false; dx.textContent = t0;
+  };
   el.querySelectorAll('[data-nsgo]').forEach((b) => b.onclick = () => { const t = rows[idx + Number(b.dataset.nsgo)]; if (t) { st[key] = t.month; render(); } });
   const { data: det } = await sb.from('naver_settle_detail').select('rows').eq('month', r.month).eq('agency_code', code).maybeSingle();
   let all = det?.rows || [];
@@ -3282,7 +3294,7 @@ async function naverAdminView(el) {
   const TI = list.reduce((a, r) => a + nsInst(r), 0);
   el.innerHTML = `${isSuper() ? `<section class="card sd-up ns-up"><h3>정산 엑셀 올리기</h3>
       <div class="ns-ups"><label class="sd-drop" id="nsDrop"><input type="file" id="nsFile" accept=".xlsx,.xls" hidden><b>① 네이버 정산 엑셀 (매달)</b><span>네이버에서 받은 전체 대리점 파일 · '집계'·가맹점 상세 시트를 대리점별로 나눕니다</span></label>
-      <label class="sd-drop" id="nsDedDrop"><input type="file" id="nsDedFile" accept=".xlsx,.xls" hidden><b>② 설치수수료 지급차감 엑셀</b><span>'Npay connect 설치수수료 정산 … 지급차감분' 최신본 · 지급일이 지난 <b>확정분만</b> 달마다 반영 (예정분 제외)</span></label></div>
+      <label class="sd-drop" id="nsDedDrop"><input type="file" id="nsDedFile" accept=".xlsx,.xls" hidden><b>② 설치수수료 지급차감 엑셀</b><span>'Npay connect 설치수수료 정산 … 지급차감분' 최신본 · 파일 이름 날짜(예: _20261224_)까지의 지급분을 달마다 반영 (그 뒤 예정분 제외) · 대리점별 '지급차감 전체 내역' 엑셀도 함께 만듦</span></label></div>
       <p class="muted small">올린 뒤 <b>공개</b>를 눌러야 대리점(대표자)에게 보입니다.</p>
       <div id="nsPrev"></div></section>` : ''}
     ${months.length ? `<div class="ns-bar ns-mbar"><div class="ns-mleft"><select id="nsMon" class="ns-msel">${months.map((m) => `<option value="${m.month}" ${m.month === M.month ? 'selected' : ''}>${m.month.replace('-', '년 ')}월${m.published ? '' : ' (비공개)'}</option>`).join('')}</select>
@@ -3331,8 +3343,9 @@ async function naverAdminView(el) {
   const takeDed = async (file) => {
     const pv = el.querySelector('#nsPrev'); pv.innerHTML = '<p class="muted">지급차감 엑셀 읽는 중… (20MB 파일은 30초 정도 걸립니다)</p>';
     try {
-      const [X, { parseNaverDed, saveNaverDed }] = await Promise.all([loadXLSX(), import('./naver-ded.js?v=6706f37')]);
-      const P = parseNaverDed(X, await file.arrayBuffer(), todayStr());
+      const [X, { parseNaverDed, saveNaverDed, dedCutoff, splitNaverDed, uploadDedSplit }] = await Promise.all([loadXLSX(), import('./naver-ded.js?v=b05d1ab')]);
+      const buf = await file.arrayBuffer();
+      const P = parseNaverDed(X, buf, dedCutoff(file.name, todayStr()));   // 파일 이름 날짜(…_20261224_…)까지는 확정으로 봄
       const has = new Set(months.map((m) => m.month)), dF = (d) => d.slice(2).replace(/-/g, '.');
       pv.innerHTML = `<div class="ns-pv"><b>지급차감 파일</b> · 장비 ${nW(P.devs.size)}대 · 시트 ${P.sheets.map((x) => `${esc(x.name)} ${nW(x.rows)}건`).join(' · ')}
         <table class="tbl ns-pvt"><thead><tr><th>지급일</th><th>실적월</th><th class="num">대리점</th><th class="num">대수</th><th class="num">금액(공급가액)</th><th>반영</th></tr></thead><tbody>
@@ -3345,7 +3358,11 @@ async function naverAdminView(el) {
         const btn = e.target; btn.disabled = true;
         try {
           const log = await saveNaverDed(sb, P, { file: file.name, onStep: (t) => { btn.textContent = t; } });
-          toast(`지급차감 반영 완료 — ${log.filter((x) => x.applied).map((x) => x.month).join(', ')}`); render();
+          // 대리점별 '지급차감 전체 내역' 엑셀 (자기 대리점 줄만, 파일 안의 모든 지급일) → <코드>/settle/naver-ded.xlsx
+          btn.textContent = '대리점별 엑셀 만드는 중…';
+          const up = await uploadDedSplit(sb, splitNaverDed(X, buf), { onStep: (t) => { btn.textContent = t; } });
+          toast(`지급차감 반영 완료 — ${log.filter((x) => x.applied).map((x) => x.month).join(', ')} · 대리점별 엑셀 ${up.ok}곳${up.bad.length ? ` (실패 ${up.bad.length})` : ''}`);
+          if (up.bad.length) console.warn(up.bad); render();
         } catch (er) { fail(er); btn.disabled = false; btn.textContent = '다시 반영'; }
       };
     } catch (er) { pv.innerHTML = `<p class="hl">엑셀을 읽지 못했습니다: ${esc(er.message || er)}</p>`; }
@@ -3357,7 +3374,7 @@ async function naverAdminView(el) {
   const take = async (file) => {
     const pv = el.querySelector('#nsPrev'); pv.innerHTML = '<p class="muted">엑셀 읽는 중… (큰 파일은 10초 정도 걸립니다)</p>';
     try {
-      const [X, { parseNaverSettle }] = await Promise.all([loadXLSX(), import('./naver-settle.js?v=6706f37')]);
+      const [X, { parseNaverSettle }] = await Promise.all([loadXLSX(), import('./naver-settle.js?v=b05d1ab')]);
       const P = parseNaverSettle(X, await file.arrayBuffer()), A = Object.values(P.agencies);
       const S = (k) => A.reduce((a, x) => a + (x[k] || 0), 0), old = months.find((m) => m.month === P.month);
       pv.innerHTML = `<div class="ns-pv"><b>${P.month}</b> (${esc(P.period)}) · 대리점 ${A.length}곳 · 가맹점 상세 ${nW(P.detail.length)}건
@@ -4692,7 +4709,7 @@ let pdfLibs = null;
 async function pdfKit() {
   if (!pdfLibs) {
     const [pl, fk, pf, df, font] = await Promise.all([import('./vendor/pdf-lib.js'), import('./vendor/fontkit.js'),
-      import('./pdffill.js?v=6706f37'), import('./docfill.js?v=6706f37'), fetch('fonts/kr.ttf').then((r) => r.arrayBuffer())]);
+      import('./pdffill.js?v=b05d1ab'), import('./docfill.js?v=b05d1ab'), fetch('fonts/kr.ttf').then((r) => r.arrayBuffer())]);
     pdfLibs = { lib: { PDFDocument: pl.PDFDocument, rgb: pl.rgb, fontkit: fk.default }, ...pf, docData: df.docData, font };
   }
   return pdfLibs;
@@ -4844,7 +4861,7 @@ function guideThenDownload(info, app, which) {
   const root = document.querySelector('#ag');
   (async () => {
     try {
-      const [S, bytes, V] = await Promise.all([guideSlides(info, app), buildPdfBytes('all', info, app), import('./viewer.js?v=6706f37')]);
+      const [S, bytes, V] = await Promise.all([guideSlides(info, app), buildPdfBytes('all', info, app), import('./viewer.js?v=b05d1ab')]);
       const doc = await V.loadPdfBytes(bytes);
       const seal = info.corp_type === '법인' ? '법인인감' : '대표자 인감';
       root.innerHTML = `<div class="ag-key"><span><b>${seal}</b> 인감증명서와 같은 도장</span><span><b>계인</b> 2부 첫 장을 맞댄 경계에 반씩</span><span><b>간인</b> 쪽과 쪽 경계에 반씩</span></div>
@@ -5559,7 +5576,7 @@ function ctFindSignSpots(pages, agName) {
 
 // PDF 쪽들을 그리고(날인 위치 표시) 클릭 처리
 async function ctRenderPages(box, bytes, marks, { onPageClick, onMarkClick, sealUrl } = {}) {
-  const V = await import('./viewer.js?v=6706f37');
+  const V = await import('./viewer.js?v=b05d1ab');
   const doc = await V.loadPdfBytes(bytes.slice());
   box.innerHTML = '';
   const width = Math.min(760, box.clientWidth || 760);
@@ -5701,7 +5718,7 @@ async function ctEditView(main) {
   };
   const findSign = async (auto) => {
     if (!bytes) return toast('계약서 PDF를 먼저 선택하세요.', true);
-    const V = await import('./viewer.js?v=6706f37');
+    const V = await import('./viewer.js?v=b05d1ab');
     const code = c?.agency_code || f.querySelector('[name=agency_code]')?.value;
     const r = ctFindSignSpots(await V.pdfTextItems(await V.loadPdfBytes(bytes.slice())), code ? agencyName(code) : '');
     if (!r.mine.length) return toast(auto ? '서명란 “(인)”을 자동으로 찾지 못했습니다. 문서에서 도장 자리를 직접 눌러 주세요.' : '서명란 “(인)”을 찾지 못했습니다. 문서에서 직접 눌러 지정해 주세요.', true);
