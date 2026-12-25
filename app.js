@@ -1,7 +1,7 @@
 import { createClient } from './vendor/supabase.js';   // 외부 CDN 대신 사이트에 둔 사본 (보안: 공급망)
 import { marked } from './vendor/marked.js';
 import DOMPurify from './vendor/purify.js';
-import { renderWorkbook, renderPdfThumb, loadPdfBytes, pdfTextItems } from './viewer.js?v=e203043';
+import { renderWorkbook, renderPdfThumb, loadPdfBytes, pdfTextItems } from './viewer.js?v=ed6d770';
 
 const cfg = window.PORTAL_CONFIG || {};
 
@@ -656,6 +656,13 @@ async function render() {
     .map(([g, ic, ks]) => [g, ic, ks.map((k) => HQ_TABS.find((t) => t[0] === k)).filter(Boolean)]).filter(([, , items]) => items.length);
   const curGroup = HQ_GROUPS.find(([, , items]) => items.some(([k]) => k === st.tab));
   const hqItem = ([k, l, ic, c]) => `<button class="hq-item ${st.tab === k ? 'on' : ''}" data-tab="${k}"><span class="hq-ic">${ic}</span>${l}${c ? `<span class="cnt">${c}</span>` : ''}</button>`;
+  // 두 홈 화면 앱의 이름이 같아 미리보기에서도 운영 등록 화면을 명시적으로 안내한다.
+  const epShortcut = isSuper() && me.status === 'approved'
+    ? location.pathname.startsWith('/portal-preview/')
+      ? `<a class="ep-shortcut" href="https://kiccpartner.ssokpos.com/?go=easypos&amp;entry=admin-menu">
+        <strong>이지포스 상품등록</strong><span>운영 화면 열기</span><b aria-hidden="true">›</b></a>`
+      : `<button type="button" class="ep-shortcut" id="epShortcut"><strong>이지포스 상품등록</strong><span>총관리자 시험</span><b aria-hidden="true">›</b></button>`
+    : '';
   const hqSum = HQ_TABS.reduce((a, t) => a + (t[3] || 0), 0);
   const tabs = isProspect() ? [['onboard', '대리점 개설 신청']] : isAdmin()
     ? [['home', '홈'], ['notices', '공지사항'], ['library', '자료실'], ['faq', 'FAQ']]
@@ -673,7 +680,7 @@ async function render() {
     <nav class="tabs">${tabs.map(([k, l, c]) => `<button class="tab ${st.tab === k ? 'on' : ''}" data-tab="${k}">${l}${c ? `<span class="cnt">${c}</span>` : ''}</button>`).join('')}
       ${!isAdmin() ? '<button type="button" class="tab site-btn" data-sites>사이트 바로가기</button>' : ''}
       ${isAdmin() ? `<button class="tab hq-btn ${inHq ? 'on' : ''}" id="hqBtn" aria-expanded="${st.hqOpen ? 'true' : 'false'}"><span class="hq-word">본사 </span>관리${hqSum ? `<span class="cnt">${hqSum}</span>` : ''}<span class="hq-caret">▾</span></button>` : ''}</nav>
-    ${isAdmin() ? `<div class="hq-panel" id="hqSub" ${st.hqOpen ? '' : 'hidden'}><div class="hq-panel-in">${HQ_GROUPS.map(([g, ic, items]) => `<section class="hq-grp ${curGroup && curGroup[0] === g ? 'cur' : ''}"><h4>${ic} ${g}${items.reduce((a, t) => a + (t[3] || 0), 0) ? `<span class="cnt">${items.reduce((a, t) => a + (t[3] || 0), 0)}</span>` : ''}</h4>${items.map(hqItem).join('')}</section>`).join('')}</div></div>
+    ${isAdmin() ? `<div class="hq-panel" id="hqSub" ${st.hqOpen ? '' : 'hidden'}>${epShortcut}<div class="hq-panel-in">${HQ_GROUPS.map(([g, ic, items]) => `<section class="hq-grp ${curGroup && curGroup[0] === g ? 'cur' : ''}"><h4>${ic} ${g}${items.reduce((a, t) => a + (t[3] || 0), 0) ? `<span class="cnt">${items.reduce((a, t) => a + (t[3] || 0), 0)}</span>` : ''}</h4>${items.map(hqItem).join('')}</section>`).join('')}</div></div>
     ${curGroup && !st.hqOpen ? `<nav class="hq-sub"><div class="hq-sub-in"><span class="hq-lab">본사 관리 › ${curGroup[1]} ${curGroup[0]}</span>${curGroup[2].map(hqItem).join('')}</div></nav>` : ''}` : ''}
     </header>
     <main id="main"></main>
@@ -715,6 +722,8 @@ async function render() {
   const bnMore = app.querySelector('#bnMore'), bnSheet = app.querySelector('#bnSheet');
   if (bnMore) bnMore.onclick = (e) => { e.stopPropagation(); bnSheet.hidden = !bnSheet.hidden; bnMore.setAttribute('aria-expanded', String(!bnSheet.hidden)); };
   if (bnSheet) app.onclick = (e) => { if (!bnSheet.hidden && !bnSheet.contains(e.target) && e.target !== bnMore) { bnSheet.hidden = true; bnMore.setAttribute('aria-expanded', 'false'); } };
+  const epButton = app.querySelector('#epShortcut');
+  if (epButton) epButton.onclick = () => { st.hqOpen = false; goTab('easypos'); };
   const hqBtn = app.querySelector('#hqBtn');
   if (hqBtn) {
     const sub = app.querySelector('#hqSub'), bar = app.querySelector('.hq-sub');
@@ -760,9 +769,9 @@ async function render() {
     if (st.tab === 'order') return isAdmin() ? viewHome(main, { pendingCnt }) : await viewOrder(main);
     if (st.tab === 'orders') return isAdmin() ? await viewOrdersAdmin(main) : viewHome(main, { pendingCnt });
     if (st.tab === 'easypos' && isSuper() && me.status === 'approved') {
-      const { showProducts } = await import('./easypos.js?v=e203043');
+      const { showProducts } = await import('./easypos.js?v=ed6d770');
       if (!main.isConnected || !isSuper() || st.tab !== 'easypos') return;
-      return showProducts(main, { sb, esc, liveSearch, user: me.id, desktop: true });
+      return showProducts(main, { sb, esc, liveSearch, user: me.id });
     }
     if (st.tab === 'settle') return isAdmin() ? await viewSettleAdmin(main) : me?.role === 'agency' ? await viewSettle(main) : viewHome(main, { pendingCnt });
   } catch (e) { fail(e); main.innerHTML = '<div class="empty">불러오지 못했습니다.</div>'; }
@@ -3432,7 +3441,7 @@ async function naverAdminView(el) {
   const takeDed = async (file) => {
     const pv = el.querySelector('#nsPrev'); pv.innerHTML = '<p class="muted">지급차감 엑셀 읽는 중… (20MB 파일은 30초 정도 걸립니다)</p>';
     try {
-      const [X, { parseNaverDed, saveNaverDed, dedCutoff, splitNaverDed, uploadDedSplit }] = await Promise.all([loadXLSX(), import('./naver-ded.js?v=e203043')]);
+      const [X, { parseNaverDed, saveNaverDed, dedCutoff, splitNaverDed, uploadDedSplit }] = await Promise.all([loadXLSX(), import('./naver-ded.js?v=ed6d770')]);
       const buf = await file.arrayBuffer();
       const P = parseNaverDed(X, buf, dedCutoff(file.name, todayStr()));   // 파일 이름 날짜(…_20261224_…)까지는 확정으로 봄
       const has = new Set(months.map((m) => m.month)), dF = (d) => d.slice(2).replace(/-/g, '.');
@@ -3465,7 +3474,7 @@ async function naverAdminView(el) {
   const take = async (file) => {
     const pv = el.querySelector('#nsPrev'); pv.innerHTML = '<p class="muted">엑셀 읽는 중… (큰 파일은 10초 정도 걸립니다)</p>';
     try {
-      const [X, { parseNaverSettle }] = await Promise.all([loadXLSX(), import('./naver-settle.js?v=e203043')]);
+      const [X, { parseNaverSettle }] = await Promise.all([loadXLSX(), import('./naver-settle.js?v=ed6d770')]);
       const P = parseNaverSettle(X, await file.arrayBuffer()), A = Object.values(P.agencies);
       const S = (k) => A.reduce((a, x) => a + (x[k] || 0), 0), old = months.find((m) => m.month === P.month);
       pv.innerHTML = `<div class="ns-pv"><b>${P.month}</b> (${esc(P.period)}) · 대리점 ${A.length}곳 · 가맹점 상세 ${nW(P.detail.length)}건
@@ -4800,7 +4809,7 @@ let pdfLibs = null;
 async function pdfKit() {
   if (!pdfLibs) {
     const [pl, fk, pf, df, font] = await Promise.all([import('./vendor/pdf-lib.js'), import('./vendor/fontkit.js'),
-      import('./pdffill.js?v=e203043'), import('./docfill.js?v=e203043'), fetch('fonts/kr.ttf').then((r) => r.arrayBuffer())]);
+      import('./pdffill.js?v=ed6d770'), import('./docfill.js?v=ed6d770'), fetch('fonts/kr.ttf').then((r) => r.arrayBuffer())]);
     pdfLibs = { lib: { PDFDocument: pl.PDFDocument, rgb: pl.rgb, fontkit: fk.default }, ...pf, docData: df.docData, font };
   }
   return pdfLibs;
@@ -4952,7 +4961,7 @@ function guideThenDownload(info, app, which) {
   const root = document.querySelector('#ag');
   (async () => {
     try {
-      const [S, bytes, V] = await Promise.all([guideSlides(info, app), buildPdfBytes('all', info, app), import('./viewer.js?v=e203043')]);
+      const [S, bytes, V] = await Promise.all([guideSlides(info, app), buildPdfBytes('all', info, app), import('./viewer.js?v=ed6d770')]);
       const doc = await V.loadPdfBytes(bytes);
       const seal = info.corp_type === '법인' ? '법인인감' : '대표자 인감';
       root.innerHTML = `<div class="ag-key"><span><b>${seal}</b> 인감증명서와 같은 도장</span><span><b>계인</b> 2부 첫 장을 맞댄 경계에 반씩</span><span><b>간인</b> 쪽과 쪽 경계에 반씩</span></div>
@@ -5667,7 +5676,7 @@ function ctFindSignSpots(pages, agName) {
 
 // PDF 쪽들을 그리고(날인 위치 표시) 클릭 처리
 async function ctRenderPages(box, bytes, marks, { onPageClick, onMarkClick, sealUrl } = {}) {
-  const V = await import('./viewer.js?v=e203043');
+  const V = await import('./viewer.js?v=ed6d770');
   const doc = await V.loadPdfBytes(bytes.slice());
   box.innerHTML = '';
   const width = Math.min(760, box.clientWidth || 760);
@@ -5809,7 +5818,7 @@ async function ctEditView(main) {
   };
   const findSign = async (auto) => {
     if (!bytes) return toast('계약서 PDF를 먼저 선택하세요.', true);
-    const V = await import('./viewer.js?v=e203043');
+    const V = await import('./viewer.js?v=ed6d770');
     const code = c?.agency_code || f.querySelector('[name=agency_code]')?.value;
     const r = ctFindSignSpots(await V.pdfTextItems(await V.loadPdfBytes(bytes.slice())), code ? agencyName(code) : '');
     if (!r.mine.length) return toast(auto ? '서명란 “(인)”을 자동으로 찾지 못했습니다. 문서에서 도장 자리를 직접 눌러 주세요.' : '서명란 “(인)”을 찾지 못했습니다. 문서에서 직접 눌러 지정해 주세요.', true);
