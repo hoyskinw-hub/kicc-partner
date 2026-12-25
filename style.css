@@ -2049,31 +2049,90 @@ body { word-break: keep-all; overflow-wrap: break-word; }
 .ep-products [data-grid] button:disabled { background: #eee; color: #555; }
 .ep-products [data-grid] button[aria-pressed=true] { outline: 2px solid #1963ae; }
 
-.ep-web { max-width:1100px; margin:auto; overflow-wrap:anywhere; }
-.ep-web [hidden] { display:none !important; }
-.ep-web .card { margin:14px 0; padding:16px; }
-.ep-web [data-toolbar], .ep-web .ep-line { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
-.ep-web .ep-line input { flex:1 1 168px; }
+/* Partners registration wizard. Only the sign-in panel contains a remote display. */
+.ep-web { max-width:760px; margin:auto; overflow-wrap:anywhere; scroll-margin-top:170px; }
+.ep-web .card { margin:14px 0; padding:clamp(16px,4vw,32px); }
+.ep-web .ep-top, .ep-web .ep-store, .ep-web .ep-summary, .ep-web [data-toolbar],
+.ep-web .ep-line { display:flex; align-items:center; gap:10px; }
+.ep-web .ep-top, .ep-web .ep-store { justify-content:space-between; }
+.ep-web .ep-top, .ep-web [data-toolbar], .ep-web .ep-store { flex-wrap:wrap; }
+.ep-web h2, .ep-web h3 { margin:0; line-height:1.4; letter-spacing:-.035em; }
+.ep-web h2 { font-size:21px; }
+.ep-web h3 { font-size:19px; margin-bottom:16px; }
+.ep-web small { display:block; color:#586778; font-size:13px; }
+.ep-web [data-welcome] small, .ep-web [data-retry] { margin-top:14px; }
+.ep-web .ep-trail { display:flex; margin:16px 0 0; padding:0; list-style:none; counter-reset:ep; }
+.ep-web .ep-trail li { flex:1; display:flex; align-items:center; gap:6px; color:#586778; font-size:14px; font-weight:600; }
+.ep-web .ep-trail li::before { counter-increment:ep; content:counter(ep); display:grid; place-items:center;
+  width:24px; height:24px; background:#e1e6ec; border-radius:50%; font-size:13px; }
+.ep-web .ep-trail li:not(:last-child)::after { content:''; height:1px; flex:1; background:#cfd7df; margin:0 12px 0 4px; }
+.ep-web .ep-trail [aria-current], .ep-web .ep-trail .ep-done { color:#1559bc; }
+.ep-web .ep-trail [aria-current]::before { background:var(--brand-dark); color:white; }
+.ep-web .ep-trail .ep-done::before { content:'✓'; background:#d8e9ff; }
+.ep-web [role=status]:not(:empty) { color:#16498b; font-size:14px; font-weight:600; background:#eef6ff;
+  padding:12px; border-radius:12px; line-height:1.5; }
+.ep-web [role=status][data-state=error] { color:#983409; background:var(--notice-soft); }
+.ep-web [role=status]:not(:empty) + [data-steps]:not(:empty) { margin-top:14px; }
+.ep-web [role=status][data-state=busy]::before { content:''; display:inline-block; width:12px; height:12px;
+  border:2px solid #a7c7f4; border-top-color:var(--brand-dark); border-radius:50%; margin-right:8px;
+  vertical-align:-3px; animation:ep-spin .9s linear infinite; }
+@keyframes ep-spin { to { transform:rotate(360deg); } }
+@media(prefers-reduced-motion:reduce) { .ep-web [role=status][data-state=busy]::before { animation:none; } }
+.ep-web button { min-height:44px; white-space:normal; }
+.ep-web .btn.block { font-size:16px; margin-top:14px; min-height:50px; }
+.ep-web .btn.primary:not(:disabled) { background:var(--brand-dark); border-color:var(--brand-dark); }
+.ep-web .btn.primary:hover:not(:disabled) { background:#1355bc; }
 .ep-web input, .ep-web select { font-size:16px; min-width:0; max-width:100%; }
-.ep-web [role=status] { color:#16498b; font-weight:600; }
-.ep-web button { min-height:40px; white-space:normal; }
-.ep-web .ep-shops { display:grid; gap:6px; max-height:32vh; overflow:auto; margin-top:10px; }
-.ep-web .ep-grid { display:grid; grid-template-columns:repeat(6,minmax(0,1fr)); gap:4px; }
-.ep-web .ep-grid button { padding:4px 0; }
+.ep-web input:not([type=file]), .ep-web select { height:50px; border:1px solid #c4cfdb; border-radius:12px; padding:0 12px; }
+.ep-web .ep-line input { flex:1; width:100%; }
+.ep-web .ep-line button { min-height:50px; }
+.ep-web [data-count] { margin:16px 0 8px; font-variant-numeric:tabular-nums; }
+.ep-web .ep-shops { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; max-height:46vh;
+  max-height:46dvh; overflow:auto; overscroll-behavior:contain; }
+.ep-web .ep-shops button { display:grid; text-align:left; grid-template-columns:minmax(0,1fr) 16px; gap:3px 8px;
+  min-height:72px; padding:12px 16px; font-size:16px; }
+.ep-web .ep-shops button::after { content:'›'; font-size:22px; grid-area:1/2/3/3; color:#2868c5; }
+.ep-web .ep-shops button:hover { border-color:#6da5f3; background:#f4f9ff; }
+.ep-web .ep-shops small, .ep-web .ep-store small { white-space:nowrap; font-variant-numeric:tabular-nums; font-weight:500; }
 .ep-web .ep-scroll { overflow:auto; margin:12px 0; background:#eef3f9; }
 .ep-web .ep-display { width:100%; aspect-ratio:1366/900; }
 .ep-web .ep-large { height:min(65dvh,900px); aspect-ratio:auto; }
 .ep-web .ep-keys { width:1px; height:1px; min-height:0; padding:0; opacity:0; position:absolute; font-size:16px; }
-.ep-web [data-stage] img { display:block; object-fit:contain; margin:10px 0; }
-.ep-web [data-steps] { scroll-margin-top:90px; }
-.ep-web .ep-shops button { display:flex; justify-content:space-between; align-items:center; text-align:left; min-height:54px; gap:10px; padding:10px 12px; }
-.ep-web .ep-shops small { white-space:nowrap; font-variant-numeric:tabular-nums; }
-.ep-web .ep-line input { height:48px; border:1px solid #a2b7d1; border-radius:10px; padding:0 12px; }
-.ep-web [data-retry] { margin-top:12px; }
+.ep-web .ep-store { padding:12px 14px; background:#eef6ff; color:#1856ab; border-radius:12px; margin-bottom:20px; }
+.ep-web .ep-fields, .ep-web .ep-layout { display:grid; gap:16px; grid-template-columns:minmax(0,1fr) minmax(130px,.55fr); }
+.ep-web .field { position:relative; }
+.ep-web .field > span { font-size:14px; }
+.ep-web .ep-price input { padding-right:40px; }
+.ep-web .ep-price b { position:absolute; right:14px; bottom:12px; color:#586778; }
+.ep-web .ep-file { position:relative; display:flex; min-height:172px; align-items:center; flex-direction:column;
+  justify-content:center; gap:8px; text-align:center; border:1.5px dashed #abc3e2; border-radius:14px; color:#1559bc;
+  cursor:pointer; background:#f8fbff; padding:12px; }
+.ep-web .ep-file:focus-within { outline:3px solid var(--brand); }
+.ep-web .ep-file input { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; }
+.ep-web .ep-file img, .ep-web .ep-summary img { object-fit:cover; width:86px; height:86px; border-radius:10px; display:block; }
+.ep-web [data-remove] { margin-top:6px; width:100%; }
+.ep-web .ep-summary { margin:18px 0; font-size:17px; }
+.ep-web .ep-summary img { width:60px; height:60px; }
+.ep-web [data-summary-image]:empty { display:none; }
+.ep-web .ep-summary .btn { margin-left:auto; flex:none; }
+.ep-web .ep-hint { color:#526171; font-size:14px; }
+.ep-web .ep-success { display:flex; flex-wrap:wrap; gap:4px 12px; align-items:center; border-radius:12px;
+  background:var(--file-soft); color:#076747; padding:14px; margin:14px 0; }
+.ep-web .ep-success span { font-size:14px; }
+.ep-web .ep-grid { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:6px; }
+.ep-web .ep-grid button { padding:4px 0; min-height:48px; color:#1559bc; border-color:#b5d0f6; background:#f5f9ff; }
+.ep-web .ep-grid button:disabled { opacity:1; border-color:transparent; color:#606f80; background:#edf0f4; font-size:13px; }
+.ep-web .ep-grid button:hover:not(:disabled) { background:var(--brand-soft); border-color:var(--brand); }
 @media(max-width:600px) {
-  .ep-web .ep-shops { max-height:43dvh; }
-  .ep-web .ep-shops button { flex-direction:column; align-items:flex-start; gap:4px; }
-  .ep-web .ep-line button { min-height:46px; }
+  .ep-web .ep-trail li { flex-direction:column; font-size:12px; gap:3px; }
+  .ep-web .ep-trail li:not(:last-child)::after { display:none; }
+  .ep-web .ep-shops, .ep-web .ep-fields { grid-template-columns:minmax(0,1fr); }
+  .ep-web .ep-fields { gap:2px; }
+  .ep-web .ep-file { min-height:90px; flex-direction:row; }
+  .ep-web .ep-file img { width:64px; height:64px; }
+  .ep-web .ep-layout { gap:8px; grid-template-columns:minmax(0,1fr) 90px; }
+  .ep-web .ep-grid { gap:4px; }
+  .ep-web .ep-grid button { border-radius:9px; }
 }
 
 .hq-panel .ep-shortcut {
