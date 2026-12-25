@@ -28,7 +28,7 @@ export async function showProducts(main, { sb, esc, liveSearch, user }) {
     main.innerHTML = '<a class="btn primary" href="https://kiccpartner.ssokpos.com/?go=easypos">파트너스에서 이지포스 상품등록 열기</a>';
     return;
   }
-  const { openTrial } = await import('./easypos-web.js?v=ed6d770');
+  const { openTrial } = await import('./easypos-web.js?v=9a84566');
   if (main.isConnected) return openTrial(main, {sb, user, esc, liveSearch, photo,
     endpoint: production ? 'https://erp.ssokpos.com/partner-easypos' : location.origin + '/trial'});
 }
