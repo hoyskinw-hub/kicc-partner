@@ -2075,3 +2075,16 @@ body { word-break: keep-all; overflow-wrap: break-word; }
   .ep-web .ep-shops button { flex-direction:column; align-items:flex-start; gap:4px; }
   .ep-web .ep-line button { min-height:46px; }
 }
+
+.hq-panel .ep-shortcut {
+  box-sizing:border-box; display:flex; align-items:center; gap:8px; min-height:48px;
+  width:calc(100% - 20px); max-width:1040px; margin:10px auto 0; padding:10px 14px;
+  border:1px solid #c8dcff; border-radius:12px; background:#eff6ff; color:#174ea6;
+  font-size:15px; text-decoration:none; cursor:pointer;
+}
+.hq-panel .ep-shortcut span { margin-left:auto; font-size:12px; font-weight:500; }
+.hq-panel .ep-shortcut b { font-size:22px; line-height:1; }
+.hq-panel .ep-shortcut:hover { background:#dfedff; }
+@media (max-width:760px) {
+  .hq-panel { max-height:68vh; max-height:68dvh; overflow-y:auto; overscroll-behavior:contain; }
+}
