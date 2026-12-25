@@ -1,7 +1,7 @@
 import { createClient } from './vendor/supabase.js';   // 외부 CDN 대신 사이트에 둔 사본 (보안: 공급망)
 import { marked } from './vendor/marked.js';
 import DOMPurify from './vendor/purify.js';
-import { renderWorkbook, renderPdfThumb, loadPdfBytes, pdfTextItems } from './viewer.js?v=c880e45';
+import { renderWorkbook, renderPdfThumb, loadPdfBytes, pdfTextItems } from './viewer.js?v=0ad8829';
 
 const cfg = window.PORTAL_CONFIG || {};
 
@@ -32,7 +32,7 @@ const ST0 = { tab: 'home', agency: null, filter: 'all', postId: null, compose: f
              q: '', gq: '', obId: null, obEdit: null, obFilter: 'active', faqCat: '전체', faqQ: '', faqOpen: null, noticeId: null, noticeEdit: null, libCat: null, libPage: null, libEdit: null, libQ: '', libProd: null, ctId: null, ctEdit: null, ctFilter: null, isQ: '', isCat: '전체', isType: '', isSt: '', isSort: 'recent', isOpen: null, nvTab: 'feature', nvQ: '', nvCat: '전체', nvOpen: null };
 const st = { ...ST0 };
 // 로그인/로그아웃 때 보던 화면을 모두 지우고 첫 화면(공지사항)부터
-function resetAll() { Object.assign(st, ST0); booted = false; me = null; libOpen.clear(); window.scrollTo(0, 0); }
+function resetAll() { Object.assign(st, ST0); booted = false; me = null; visitPing = null; libOpen.clear(); window.scrollTo(0, 0); }
 
 marked.setOptions({ gfm: true, breaks: true });
 function md(src) {
@@ -637,7 +637,7 @@ async function loadBadges() {
 
 async function render() {
   syncHistory();
-  if (!touchedSeen && !isAdmin()) { touchedSeen = true; sb.rpc('touch_seen').then(() => {}); }
+  recordVisit();
   const { pendingCnt, memberPending, newNotice, newLib, newDocs, obPending, ctCnt, ctReady, menuHidden, qCnt, orderOpen, orderNew, orderReady } = await loadBadges();
   const seenKey = `portal_notice_seen_${me.id}`, libSeenKey = `portal_lib_seen_${me.id}`;
   // 대리점: 본사가 꺼 둔 메뉴
@@ -759,7 +759,7 @@ async function render() {
     if (st.tab === 'order') return isAdmin() ? viewHome(main, { pendingCnt }) : await viewOrder(main);
     if (st.tab === 'orders') return isAdmin() ? await viewOrdersAdmin(main) : viewHome(main, { pendingCnt });
     if (st.tab === 'easypos' && isSuper() && me.status === 'approved') {
-      const { showProducts } = await import('./easypos.js?v=c880e45');
+      const { showProducts } = await import('./easypos.js?v=0ad8829');
       if (!main.isConnected || !isSuper() || st.tab !== 'easypos') return;
       return showProducts(main, { sb, esc, liveSearch, user: me.id, simulation: true });
     }
@@ -2762,7 +2762,23 @@ function nvDialog(r, el) {
 }
 
 // ── 활동 기록 (v16) ─────────────────────────────────────────────
-let touchedSeen = false;
+// v53: 탭 간 중복과 방문 경계는 DB가 판정한다. 열린 채 방치한 화면은 갱신하지 않는다.
+let visitPing = null;
+function recordVisit() {
+  if (document.hidden || me?.status !== 'approved') return;
+  if (visitPing?.id === me.id && Date.now() - visitPing.at < 60000) return visitPing.done;
+  const ping = { id: me.id, at: Date.now() };
+  visitPing = ping;
+  ping.done = Promise.resolve(sb.rpc('touch_seen')).then(({ error }) => {
+    if (error && visitPing === ping) visitPing = null;
+  }).catch(() => { if (visitPing === ping) visitPing = null; });
+  return ping.done;
+}
+document.addEventListener('visibilitychange', recordVisit);
+window.addEventListener('pageshow', recordVisit);
+for (const event of ['pointerdown', 'keydown', 'scroll']) {
+  document.addEventListener(event, recordVisit, { passive: true, capture: true });
+}
 async function noticeReadBox(box, nid) {
   if (!box) return;
   const { data, error } = await sb.rpc('notice_read_status', { nid });
@@ -2825,7 +2841,8 @@ async function viewActivity(main) {
 async function viewUserActivity(main) {
   const days = st.uaDays || 30, since = new Date(Date.now() - days * 864e5).toISOString();
   main.innerHTML = '<div class="card empty">불러오는 중…</div>';
-  const [pr, nr, lv, po, cm, nt, lp] = await Promise.all([
+  const [stats, pr, nr, lv, po, cm, nt, lp] = await Promise.all([
+    Promise.resolve(recordVisit()).then(() => sb.rpc('user_visit_stats')).catch(() => null),
     sb.from('profiles').select('id,contact_name,email,role,status,agency_code,agency_role,requested_role,requested_name,last_seen_at,created_at').eq('status', 'approved'),
     sb.from('notice_reads').select('user_id,notice_id,read_at').gte('read_at', since),
     sb.from('lib_views').select('user_id,page_id,viewed_at').gte('viewed_at', since),
@@ -2834,6 +2851,8 @@ async function viewUserActivity(main) {
     sb.from('notices').select('id,title'),
     sb.from('lib_pages').select('id,title'),
   ]);
+  const counts = stats?.error ? null : stats?.data?.counts;
+  const visitLabel = (n) => counts ? n.toLocaleString('ko-KR') + '회' : '—';
   const err = [pr, nr, lv, po, cm].find((r) => r.error); if (err) throw err.error;
   const nTitle = new Map((nt.data || []).map((x) => [x.id, x.title])), lTitle = new Map((lp.data || []).map((x) => [x.id, x.title]));
   const pTitle = new Map((po.data || []).map((x) => [x.id, x.title]));
@@ -2848,18 +2867,18 @@ async function viewUserActivity(main) {
   const rows = (pr.data || []).map((u) => {
     const e = ev.get(u.id) || [], c = (k) => e.filter((x) => x.k === k).length;
     const last = [u.last_seen_at, ...e.map((x) => x.t)].filter(Boolean).sort().pop() || null;
-    return { u, kind: kindOf(u), ag: u.agency_code ? `${u.agency_code} ${agName(u.agency_code)}` : (u.requested_name || (u.role === 'agency' ? '' : '본사')), last, n: c('n'), l: c('l'), p: c('p'), c: c('c'), total: e.length, st8: age(last) <= 7 ? 'hot' : age(last) <= 30 ? 'warm' : last ? 'cold' : 'none' };
+    return { u, visits: Number(counts?.[u.id] || 0), kind: kindOf(u), ag: u.agency_code ? `${u.agency_code} ${agName(u.agency_code)}` : (u.requested_name || (u.role === 'agency' ? '' : '본사')), last, n: c('n'), l: c('l'), p: c('p'), c: c('c'), total: e.length, st8: age(last) <= 7 ? 'hot' : age(last) <= 30 ? 'warm' : last ? 'cold' : 'none' };
   });
   const f = st.uaF || 'agency', q = (st.uaQ || '').trim();
   const inF = (r) => f === 'all' || (f === 'agency' ? !['총관리자', '본사 담당자'].includes(r.kind) : f === 'hq' ? ['총관리자', '본사 담당자'].includes(r.kind) : r.st8 === f);
   const list = rows.filter((r) => inF(r) && (!q || `${r.u.contact_name || ''}${r.u.email}${r.ag}`.includes(q)))
-    .sort((a, b) => st.uaSort === 'act' ? (b.total - a.total) || (age(a.last) - age(b.last)) : st.uaSort === 'name' ? (a.u.contact_name || '').localeCompare(b.u.contact_name || '') : (age(a.last) - age(b.last)) || (b.total - a.total));
+    .sort((a, b) => st.uaSort === 'visits' && counts ? (b.visits - a.visits) || (age(a.last) - age(b.last)) : st.uaSort === 'act' ? (b.total - a.total) || (age(a.last) - age(b.last)) : st.uaSort === 'name' ? (a.u.contact_name || '').localeCompare(b.u.contact_name || '') : (age(a.last) - age(b.last)) || (b.total - a.total));
   const ag = rows.filter((r) => !['총관리자', '본사 담당자'].includes(r.kind));
   const LBL = { hot: ['7일 내', 'ok'], warm: ['8~30일', 'todo'], cold: ['30일+', 'no'], none: ['접속 없음', 'gray'] };
   const cnt = (k) => rows.filter((r) => (k === 'agency' ? !['총관리자', '본사 담당자'].includes(r.kind) : k === 'hq' ? ['총관리자', '본사 담당자'].includes(r.kind) : k === 'all' || r.st8 === k)).length;
   const sel = st.uaUser && rows.find((r) => r.u.id === st.uaUser);
   main.innerHTML = `<div class="ac">
-    <div class="iss-head"><div><h2>사용자 활동</h2><p>사람별 접속·공지 확인·자료 열람·문의·댓글 · 최근 ${days}일 · <b>총관리자만 볼 수 있습니다</b></p></div>
+    <div class="iss-head"><div><h2>사용자 활동</h2><p>누적 방문 · 최근 ${days}일 공지 확인·자료 열람·글·댓글 · <b>총관리자만 볼 수 있습니다</b></p></div>
       <div class="iss-sort">${[7, 30, 90].map((d) => `<button type="button" class="${days === d ? 'on' : ''}" data-uad="${d}">${d}일</button>`).join('')}</div></div>
     <div class="iss-stats ac-stats">
       <div class="iss-stat"><b>${ag.length}</b><span>대리점 사용자</span></div>
@@ -2868,15 +2887,18 @@ async function viewUserActivity(main) {
       <div class="iss-stat e"><b>${ag.filter((r) => r.st8 === 'cold' || r.st8 === 'none').length}</b><span>30일 넘게 미접속·접속 없음</span></div>
     </div>
     <div class="iss-tool"><div class="iss-chips">${[['agency', '대리점 사용자'], ['hq', '본사'], ['all', '전체'], ['hot', '7일 내'], ['warm', '8~30일'], ['cold', '30일+'], ['none', '접속 없음']].map(([k, l]) => `<button type="button" class="${f === k ? 'on' : ''}" data-uaf="${k}">${l} <em>${cnt(k)}</em></button>`).join('')}</div>
-      <div class="iss-sort"><input type="search" id="uaQ" class="ac-q" placeholder="이름·이메일·대리점" value="${esc(q)}">${[['seen', '최근 접속순'], ['act', '활동 많은 순'], ['name', '이름순']].map(([k, l]) => `<button type="button" class="${(st.uaSort || 'seen') === k ? 'on' : ''}" data-uas="${k}">${l}</button>`).join('')}</div></div>
+      <div class="iss-sort"><input type="search" id="uaQ" class="ac-q" placeholder="이름·이메일·대리점" value="${esc(q)}">${[['seen', '최근 접속순'], ...(counts ? [['visits', '방문 많은 순']] : []), ['act', '활동 많은 순'], ['name', '이름순']].map(([k, l]) => `<button type="button" class="${(st.uaSort || 'seen') === k ? 'on' : ''}" data-uas="${k}">${l}</button>`).join('')}</div></div>
+    <p class="small">${counts ? `현재 목록 ${list.length}명 · <b>누적 방문 ${visitLabel(list.reduce((sum, r) => sum + r.visits, 0))}</b>
+      <br><span class="muted">${stats.data.since ? fmt(stats.data.since).slice(0, 10) + '부터 집계' : '집계 시작 전'} · 마지막 활동 후 30분 이상 지나면 새 방문으로 셉니다. 기간 선택과 관계없이 누적됩니다.</span>`
+      : '누적 방문 횟수를 불러오지 못했습니다.'}</p>
     <div class="ua-wrap ${sel ? 'with' : ''}">
-    <div class="card ac-tbl-wrap"><table class="tbl ac-tbl ua-tbl"><thead><tr><th>사용자</th><th>대리점</th><th>최근 접속</th><th>공지 확인</th><th>자료 열람</th><th>글</th><th>댓글</th></tr></thead>
+    <div class="card ac-tbl-wrap"><table class="tbl ac-tbl ua-tbl"><thead><tr><th>사용자</th><th>누적 방문</th><th>대리점</th><th>최근 접속</th><th>공지 확인</th><th>자료 열람</th><th>글</th><th>댓글</th></tr></thead>
       <tbody>${list.map((r) => `<tr data-uau="${r.u.id}" class="${sel && sel.u.id === r.u.id ? 'on' : ''}"><td><b>${esc(r.u.contact_name || '-')}</b> <small class="muted">${esc(r.kind)}</small><div class="muted small">${esc(r.u.email)}</div></td>
-        <td>${esc(r.ag || '-')}</td>
+        <td><b>${visitLabel(r.visits)}</b></td><td>${esc(r.ag || '-')}</td>
         <td><span class="iss-st ${LBL[r.st8][1]}">${LBL[r.st8][0]}</span> <small class="muted">${r.last ? ago(r.last) : ''}</small></td>
-        <td>${r.n || '<span class="muted">0</span>'}</td><td>${r.l || '<span class="muted">0</span>'}</td><td>${r.p || '<span class="muted">0</span>'}</td><td>${r.c || '<span class="muted">0</span>'}</td></tr>`).join('') || '<tr><td colspan="7" class="muted" style="text-align:center;padding:28px">해당하는 사용자가 없습니다.</td></tr>'}</tbody></table></div>
+        <td>${r.n || '<span class="muted">0</span>'}</td><td>${r.l || '<span class="muted">0</span>'}</td><td>${r.p || '<span class="muted">0</span>'}</td><td>${r.c || '<span class="muted">0</span>'}</td></tr>`).join('') || '<tr><td colspan="8" class="muted" style="text-align:center;padding:28px">해당하는 사용자가 없습니다.</td></tr>'}</tbody></table></div>
     ${sel ? `<div class="card ua-detail"><div class="ua-dh"><div><b>${esc(sel.u.contact_name || '-')}</b> <small class="muted">${esc(sel.kind)} · ${esc(sel.ag || '')}</small>
-        <div class="muted small">${esc(sel.u.email)} · 가입 ${fmt(sel.u.created_at).slice(0, 10)} · 최근 접속 ${sel.last ? fmt(sel.last) : '없음'}</div></div><button type="button" class="link" data-uax>닫기 ✕</button></div>
+        <div class="muted small">${esc(sel.u.email)} · 가입 ${fmt(sel.u.created_at).slice(0, 10)} · 누적 방문 ${visitLabel(sel.visits)} · 최근 접속 ${sel.last ? fmt(sel.last) : '없음'}</div></div><button type="button" class="link" data-uax>닫기 ✕</button></div>
       <div class="ua-tl">${(ev.get(sel.u.id) || []).sort((a, b) => (a.t < b.t ? 1 : -1)).slice(0, 100).map((x) => `<div class="ua-ev"><span class="ua-t">${fmt(x.t).slice(5, 16)}</span><span>${esc(x.l)}</span></div>`).join('') || `<p class="muted">최근 ${days}일 동안 기록된 활동이 없습니다.</p>`}</div></div>` : ''}
     </div>
     <p class="muted small">공지 확인·자료 열람은 대리점 계정만 기록됩니다(본사 계정은 접속·글·댓글만). 자료 열람은 같은 날 같은 자료를 여러 번 열어도 1번으로 셉니다. 기록은 각 기능이 생긴 뒤부터 쌓입니다.</p></div>`;
@@ -3409,7 +3431,7 @@ async function naverAdminView(el) {
   const takeDed = async (file) => {
     const pv = el.querySelector('#nsPrev'); pv.innerHTML = '<p class="muted">지급차감 엑셀 읽는 중… (20MB 파일은 30초 정도 걸립니다)</p>';
     try {
-      const [X, { parseNaverDed, saveNaverDed, dedCutoff, splitNaverDed, uploadDedSplit }] = await Promise.all([loadXLSX(), import('./naver-ded.js?v=c880e45')]);
+      const [X, { parseNaverDed, saveNaverDed, dedCutoff, splitNaverDed, uploadDedSplit }] = await Promise.all([loadXLSX(), import('./naver-ded.js?v=0ad8829')]);
       const buf = await file.arrayBuffer();
       const P = parseNaverDed(X, buf, dedCutoff(file.name, todayStr()));   // 파일 이름 날짜(…_20261224_…)까지는 확정으로 봄
       const has = new Set(months.map((m) => m.month)), dF = (d) => d.slice(2).replace(/-/g, '.');
@@ -3442,7 +3464,7 @@ async function naverAdminView(el) {
   const take = async (file) => {
     const pv = el.querySelector('#nsPrev'); pv.innerHTML = '<p class="muted">엑셀 읽는 중… (큰 파일은 10초 정도 걸립니다)</p>';
     try {
-      const [X, { parseNaverSettle }] = await Promise.all([loadXLSX(), import('./naver-settle.js?v=c880e45')]);
+      const [X, { parseNaverSettle }] = await Promise.all([loadXLSX(), import('./naver-settle.js?v=0ad8829')]);
       const P = parseNaverSettle(X, await file.arrayBuffer()), A = Object.values(P.agencies);
       const S = (k) => A.reduce((a, x) => a + (x[k] || 0), 0), old = months.find((m) => m.month === P.month);
       pv.innerHTML = `<div class="ns-pv"><b>${P.month}</b> (${esc(P.period)}) · 대리점 ${A.length}곳 · 가맹점 상세 ${nW(P.detail.length)}건
@@ -4777,7 +4799,7 @@ let pdfLibs = null;
 async function pdfKit() {
   if (!pdfLibs) {
     const [pl, fk, pf, df, font] = await Promise.all([import('./vendor/pdf-lib.js'), import('./vendor/fontkit.js'),
-      import('./pdffill.js?v=c880e45'), import('./docfill.js?v=c880e45'), fetch('fonts/kr.ttf').then((r) => r.arrayBuffer())]);
+      import('./pdffill.js?v=0ad8829'), import('./docfill.js?v=0ad8829'), fetch('fonts/kr.ttf').then((r) => r.arrayBuffer())]);
     pdfLibs = { lib: { PDFDocument: pl.PDFDocument, rgb: pl.rgb, fontkit: fk.default }, ...pf, docData: df.docData, font };
   }
   return pdfLibs;
@@ -4929,7 +4951,7 @@ function guideThenDownload(info, app, which) {
   const root = document.querySelector('#ag');
   (async () => {
     try {
-      const [S, bytes, V] = await Promise.all([guideSlides(info, app), buildPdfBytes('all', info, app), import('./viewer.js?v=c880e45')]);
+      const [S, bytes, V] = await Promise.all([guideSlides(info, app), buildPdfBytes('all', info, app), import('./viewer.js?v=0ad8829')]);
       const doc = await V.loadPdfBytes(bytes);
       const seal = info.corp_type === '법인' ? '법인인감' : '대표자 인감';
       root.innerHTML = `<div class="ag-key"><span><b>${seal}</b> 인감증명서와 같은 도장</span><span><b>계인</b> 2부 첫 장을 맞댄 경계에 반씩</span><span><b>간인</b> 쪽과 쪽 경계에 반씩</span></div>
@@ -5644,7 +5666,7 @@ function ctFindSignSpots(pages, agName) {
 
 // PDF 쪽들을 그리고(날인 위치 표시) 클릭 처리
 async function ctRenderPages(box, bytes, marks, { onPageClick, onMarkClick, sealUrl } = {}) {
-  const V = await import('./viewer.js?v=c880e45');
+  const V = await import('./viewer.js?v=0ad8829');
   const doc = await V.loadPdfBytes(bytes.slice());
   box.innerHTML = '';
   const width = Math.min(760, box.clientWidth || 760);
@@ -5786,7 +5808,7 @@ async function ctEditView(main) {
   };
   const findSign = async (auto) => {
     if (!bytes) return toast('계약서 PDF를 먼저 선택하세요.', true);
-    const V = await import('./viewer.js?v=c880e45');
+    const V = await import('./viewer.js?v=0ad8829');
     const code = c?.agency_code || f.querySelector('[name=agency_code]')?.value;
     const r = ctFindSignSpots(await V.pdfTextItems(await V.loadPdfBytes(bytes.slice())), code ? agencyName(code) : '');
     if (!r.mine.length) return toast(auto ? '서명란 “(인)”을 자동으로 찾지 못했습니다. 문서에서 도장 자리를 직접 눌러 주세요.' : '서명란 “(인)”을 찾지 못했습니다. 문서에서 직접 눌러 지정해 주세요.', true);
