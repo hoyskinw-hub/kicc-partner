@@ -130,7 +130,7 @@ export async function showProducts(main, { sb, esc, liveSearch, user, desktop })
   const production = location.origin === 'https://hoyskinw-hub.github.io' &&
     location.pathname.startsWith('/kicc-partner/');
   if (production || document.documentElement.hasAttribute('data-ep-trial')) {
-    const { openTrial } = await import('./easypos-web.js?v=5428baf');
+    const { openTrial } = await import('./easypos-web.js?v=e203043');
     if (main.isConnected) return openTrial(main, {sb, user, esc, liveSearch, photo,
       endpoint: production ? 'https://erp.ssokpos.com/partner-easypos' : location.origin + '/trial'});
     return;
