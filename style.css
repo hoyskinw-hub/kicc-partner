@@ -2040,3 +2040,11 @@ body { word-break: keep-all; overflow-wrap: break-word; }
 .rk [data-rkchoice]:hover, .rk [data-rkchoice]:focus-visible { background:var(--brand-soft); }
 .rk [data-rkselected] { margin:10px 0; color:var(--muted); font-size:13px; overflow-wrap:anywhere; }
 .rk [data-rkselected] strong { color:var(--ink); margin-left:5px; }
+
+/* 이지포스 상품등록 */
+.ep-products .field, .ep-products [data-list] button { min-width: 0; }
+.ep-products input, .ep-products select { width: 100%; min-width: 0; font-size: 16px; }
+.ep-products input[type=search] { border: 1px solid #ccd5e0; border-radius: 10px; padding: 12px; }
+.ep-products [data-list] button { white-space: normal; height: auto; text-align: left; justify-content: flex-start; }
+.ep-products [data-grid] button:disabled { background: #eee; color: #555; }
+.ep-products [data-grid] button[aria-pressed=true] { outline: 2px solid #1963ae; }
