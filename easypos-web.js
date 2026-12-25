@@ -60,12 +60,14 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
   observer.observe(document.body, {subtree:true,childList:true});
   async function run(data, done) {
     if (busy) return;
+    const activeSession = session;
     busy = true;
     steps.inert = true;
     if (rfb) rfb.viewOnly = true;
     tell('처리 중입니다. 이지포스 화면을 잠시 그대로 두세요.');
     try {
       const result = await request(data);
+      if (session !== activeSession) return;
       if (!result.ok) {
         tell(({denied:'총관리자 권한 또는 로그인 유효 시간을 확인하세요.',busy:'다른 시험 연결이 사용 중입니다. 기존 창에서 연결을 종료하세요.',
           category:'아래 공식 화면에서 상품 분류를 선택하세요.',duplicate:'이미 요청한 작업입니다. 실제 반영 결과를 먼저 확인하세요.',
@@ -121,7 +123,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       rfb = new RFB(display, ws);
       rfb.scaleViewport = true;
       rfb.addEventListener('connect', () => {
-        tell('공식 화면에서 대리점 계정으로 로그인한 뒤 기초정보관리 → 가맹점관리 → 가맹점조회를 여세요.');
+        tell('아래 공식 화면에서 대리점 계정으로 로그인하면 관리 매장을 자동으로 불러옵니다.');
         lastInput = Date.now();
         heartbeat = setInterval(() => {
           if (busy || !session) return;
@@ -136,34 +138,116 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     tell('공식 화면을 연결하고 있습니다…');
   }));
   function directory() {
-    steps.innerHTML = `<form class="ep-line"><input type="text" placeholder="매장코드 6자리 (선택)" inputmode="numeric" maxlength="6" pattern="[0-9]{6}">
-      <button class="btn primary">관리 매장 조회</button></form><div data-stores></div>`;
-    get('form').onsubmit = e => {
-      e.preventDefault();
-      get('[data-stores]').replaceChildren();
-      run({op:'stores',code:get('form input').value}, ({stores}) => {
-        get('[data-stores]').innerHTML = '<p>표시된 매장 중에서 검색합니다. 없으면 위에서 코드로 조회하세요.</p><input type="search" placeholder="매장명 검색"><div class="ep-shops"></div>';
-        const input = get('input[type=search]'), list = get('.ep-shops');
-        const filter = () => {
-          list.replaceChildren();
-          for (const store of stores) {
-            const label = store.shop + ' · ' + store.hq + ' / ' + store.store;
-            if (!label.replace(/\s/g,'').includes(input.value.replace(/\s/g,''))) continue;
-            const b = document.createElement('button');
-            b.className = 'btn ghost';
-            b.textContent = label;
-            b.addEventListener('click', () => run({op:'select',target:store}, () => {
-              target = store;
-              product(label);
-            }));
-            list.append(b);
-          }
-          tell(list.childElementCount + '개 매장 · 선택 후 공지가 뜨면 아래에서 닫고 같은 매장을 다시 누르세요.');
-        };
-        liveSearch(input, filter);
-        filter();
+    const id = session;
+    const stores = new Map();
+    let pending, queued, finished = false, timer, failures = 0;
+    const current = () => session === id && root.isConnected && !target;
+    steps.innerHTML = `<div data-picker hidden>
+      <h3>관리 매장 선택</h3>
+      <form class="ep-line"><input aria-label="매장명 또는 매장코드" type="search"
+        placeholder="매장명 또는 매장코드" enterkeyhint="search" autocomplete="off" maxlength="100">
+        <button class="btn ghost">검색</button></form>
+      <small data-count></small><div class="ep-shops"></div></div>
+      <button class="btn ghost" data-retry hidden>매장 다시 불러오기</button>`;
+    const picker = get('[data-picker]'), input = get('.ep-line input'), list = get('.ep-shops');
+    const retry = get('[data-retry]'), count = get('[data-count]');
+    const normalize = s => s.normalize('NFC').replace(/\s/g,'').toLowerCase();
+    function render() {
+      const q = normalize(input.value);
+      const matches = [...stores.values()].filter(s => normalize(s.shop).includes(q) ||
+        normalize(s.hq + s.store).includes(q));
+      count.textContent = matches.length + '개 일치 · ' + stores.size + '개 불러옴' +
+        (finished ? '' : ' · 추가 조회 중');
+      const pos = list.scrollTop;
+      list.replaceChildren();
+      for (const shop of matches) {
+        const b = document.createElement('button');
+        b.className = 'btn ghost';
+        b.innerHTML = '<strong>' + esc(shop.shop) + '</strong><small>' +
+          esc(shop.hq) + ' / ' + esc(shop.store) + '</small>';
+        b.onclick = () => select(shop);
+        list.append(b);
+      }
+      if (!matches.length) list.textContent = finished ?
+        '검색 결과가 없습니다. 매장코드 6자리로도 조회할 수 있습니다.' : '다음 매장에서 찾고 있습니다…';
+      list.scrollTop = pos;
+    }
+    function select(shop) {
+      if (!current() || busy || queued) return;
+      clearTimeout(timer);
+      input.blur();
+      const choose = () => run({op:'select', target:shop}, () => {
+        target = shop;
+        product(shop.shop + ' · ' + shop.hq + ' / ' + shop.store);
+        steps.scrollIntoView({block:'start'});
       });
+      if (pending) {
+        queued = choose;
+        tell(shop.shop + ' 선택 중…');
+      } else choose();
+    }
+    async function load(op, code) {
+      if (!current() || pending || busy) return;
+      if (Date.now() - lastInput > 600000) return stop();
+      clearTimeout(timer);
+      pending = true;
+      retry.hidden = true;
+      try {
+        const result = await request({op, code});
+        if (!current()) return;
+        if (result.status === 'denied') return stop();
+        if (queued) return;
+        if (result.waiting || result.status === 'busy') {
+          timer = setTimeout(() => load(op, code), 2500);
+          return;
+        }
+        if (!result.ok) throw Error();
+        failures = 0;
+        if (op !== 'more') stores.clear();
+        retry.textContent = op === 'stores' ? '관리 매장 전체 보기' : '매장 다시 불러오기';
+        for (const s of result.stores) stores.set(s.hq + s.store, s);
+        finished = !result.more;
+        if (picker.hidden) {
+          keyboard.blur();
+          picker.hidden = false;
+          steps.scrollIntoView({block:'start'});
+        }
+        tell('관리 매장을 선택하면 상품등록 화면이 열립니다.');
+        retry.hidden = !finished;
+        render();
+        if (!finished) timer = setTimeout(() => load('more'), 150);
+      } catch {
+        if (!current() || queued) return;
+        finished = true;
+        if (!picker.hidden) render();
+        tell('아래 이지포스 화면에 공지가 있다면 닫아 주세요. 매장 목록을 다시 불러올 수 있습니다.');
+        retry.hidden = false;
+        if (op === 'directory' && ++failures < 4) timer = setTimeout(() => load(op), 3500);
+      } finally {
+        pending = false;
+        if (queued && current()) {
+          const next = queued;
+          queued = null;
+          finished = true;
+          retry.hidden = false;
+          render();
+          next();
+        }
+      }
+    }
+    liveSearch(input, () => { list.scrollTop = 0; render(); });
+    get('.ep-line').onsubmit = e => {
+      e.preventDefault();
+      input.blur();
+      render();
+      const code = input.value.trim();
+      if (/^[0-9]{6}$/.test(code) && ![...stores.values()].some(s => s.store === code)) {
+        if (pending && !queued) queued = () => load('stores', code);
+        else load('stores', code);
+      }
     };
+    retry.onclick = () => { input.value = ''; failures = 0; load('directory'); };
+    timer = setTimeout(() => load('directory'), 1200);
   }
   function product(label) {
     steps.innerHTML = `<h3>${esc(label)}</h3>
