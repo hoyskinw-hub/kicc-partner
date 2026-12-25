@@ -19,34 +19,117 @@ async function photo(file) {
   } finally { img.close(); }
 }
 
-// Each visit starts a fresh, in-memory exercise. No portal or EasyPOS writes.
-function practiceSession() {
-  const stores = ['연습 카페 강남점', '연습 카페 서울역점', '연습 베이커리 부산점']
-    .map((shop, i) => ({ shop, hq: 'TST', store: String(i + 1).padStart(6, '0'), items: [] }));
-  const pages = [{ group: '기본', page: 1 }, { group: '기본', page: 2 }];
-  return data => {
-    if (data.op === 'stores') return { ok: true, stores };
-    const store = stores.find(s => s.store === data.store && s.shop === data.shop && s.hq === data.hq);
-    if (!store) return { status: 'denied' };
-    const slots = [1, 2, 7].map(position => ({ ...pages[0], position }))
-      .concat(store.items.map(i => i.key).filter(Boolean));
-    if (data.op === 'load') return { ok: true, writable: true, revision: store.items.length,
-      categories: ['음료', '디저트', '기타'], pages, slots };
-    const { item, key } = data;
-    if (data.op !== 'product' || data.revision !== store.items.length ||
-        store.items.some(i => i.name === item.name || (item.barcode && i.barcode === item.barcode)) ||
-        (key && slots.some(s => s.page === key.page && s.position === key.position))) return { status: 'changed' };
-    store.items.push({ name: item.name, barcode: item.barcode, key });
-    return { status: 'done', code: 'TEST-' + store.items.length };
+// The PC client connects two temporary browser contexts. No cross-site credential sharing.
+function showDesktop(main, sb, user, esc, liveSearch) {
+  const connected = typeof window.partnerEasypos === 'function';
+  main.innerHTML = `<div class="iss-head"><div><h2>이지포스 상품등록</h2>
+    <p>총관리자 전용 · 실제 매장입니다. 저장은 이지포스에서 직접 해 주세요.</p></div></div>
+    <section class="card ep-products" style="max-width:680px;margin:auto;padding:20px;overflow-wrap:anywhere">
+      <div data-actions></div><p role="status" aria-live="polite"></p><div data-results></div>
+    </section>`;
+  const card = main.querySelector('.ep-products');
+  const actions = card.querySelector('[data-actions]'), results = card.querySelector('[data-results]');
+  const status = card.querySelector('[role=status]');
+  if (!connected) {
+    actions.innerHTML = `<h3>이지포스에서 직접 등록</h3>
+      <p>대리점 계정으로 로그인한 뒤 가맹점조회에서 매장을 검색하세요. 해당 행의 Go를 누르고 기초정보 → 상품관리 → 상품등록으로 이동하세요.</p>
+      <a class="btn primary" href="https://smart.easypos.net/index.jsp" target="_blank" rel="noopener noreferrer">이지포스 로그인 ↗</a>
+      <hr><h3>파트너스에서 매장 조회와 상품 입력</h3>
+      <p>PC 연결 프로그램을 실행하면 이 메뉴에서 실제 매장을 선택하고 상품명과 가격을 넘길 수 있습니다. 일반 브라우저에서는 다른 사이트의 로그인 정보를 읽을 수 없습니다.</p>
+      <p>비공개 저장소에 로그인한 뒤 압축을 풀어 주세요. Python 3.12가 설치된 Windows에서는 start.cmd를 실행하세요. macOS는 터미널에서 sh start.sh를 실행하세요. 처음에는 Playwright와 Chromium을 설치합니다.</p>
+      <a class="btn ghost" href="https://github.com/hoyskinw-hub/channel/raw/86026c5262a526f8f264bf65790ca59d6ce23b19/EasyPOS.zip" target="_blank" rel="noopener noreferrer">PC 연결 프로그램 받기 ↗</a>
+      <p>새로 열린 파트너스에 총관리자로 로그인하고 이 메뉴를 다시 열어 주세요. 파트너스 창을 닫으면 연결된 이지포스 창도 종료됩니다.</p>`;
+    return;
+  }
+  window.checkPartnerAdmin = async () => {
+    const { data: { session } } = await sb.auth.getSession();
+    if (!card.isConnected || session?.user.id !== user) throw Error();
+    const { data, error } = await sb.rpc('is_admin');
+    if (error || data !== true) throw Error();
   };
+  let busy = false;
+  async function send(job, done) {
+    if (busy) return;
+    busy = true;
+    status.textContent = '이지포스 화면을 확인하고 있습니다…';
+    try {
+      const result = await window.partnerEasypos(job);
+      if (!card.isConnected) return;
+      if (!result.ok) throw Error();
+      status.textContent = '';
+      done(result);
+    } catch {
+      status.textContent = ({
+        login: '총관리자 로그인과 인터넷 연결을 확인해 주세요.',
+        stores: '이지포스 가맹점조회 화면과 검색 조건을 확인하세요. 조회 결과가 없거나 소속을 확인할 수 없습니다.',
+        select: '이지포스의 공지 창을 닫고 매장과 상품등록 화면을 확인하세요. 전환 도중이면 같은 매장을 다시 눌러 주세요.',
+        draft: '자동 입력을 확인하지 못했습니다. 이지포스에서 중복 상품과 현재 입력 상태를 먼저 확인하세요. 자동 저장하지 않았습니다.',
+      })[job.op];
+    } finally { busy = false; }
+  }
+  actions.innerHTML = `<button class="btn primary" data-login>이지포스 로그인</button>
+    <p>열린 이지포스 창에서 대리점 계정으로 로그인하고 가맹점조회를 열어 주세요. 두 창을 모두 유지하세요.</p>
+    <label class="field"><span>매장코드 (선택)</span><input type="text" maxlength="6" inputmode="numeric" placeholder="6자리, 앞의 0 포함"></label>
+    <button class="btn ghost" data-query>관리 매장 조회</button>`;
+  actions.querySelector('[data-login]').addEventListener('click', () => send({op:'login'}, () => {}));
+  actions.querySelector('[data-query]').addEventListener('click', () => {
+    if (busy) return;
+    const code = actions.querySelector('input').value.trim();
+    if (code && !/^[0-9]{6}$/.test(code)) {
+      status.textContent = '매장코드 6자리를 입력하세요.';
+      return;
+    }
+    results.replaceChildren();
+    send({op:'stores', code}, ({stores}) => {
+      results.innerHTML = `<label class="field"><span>현재 조회된 매장 검색</span><input type="search" placeholder="이름 또는 코드"></label>
+        <p>이지포스에 표시된 매장만 가져옵니다. 목록에 없으면 위에서 6자리 코드로 조회하세요.</p><div data-list style="display:grid;gap:8px"></div>`;
+      const input = results.querySelector('input'), list = results.querySelector('[data-list]');
+      const filter = () => {
+        const q = input.value.replace(/\s/g, '').toLowerCase();
+        list.replaceChildren();
+        for (const target of stores) {
+          const label = target.shop + ' · ' + target.hq + ' / ' + target.store;
+          if (!label.replace(/\s/g, '').toLowerCase().includes(q)) continue;
+          const button = document.createElement('button');
+          button.className = 'btn ghost';
+          button.textContent = label;
+          button.addEventListener('click', () => send({op:'select',target}, () => edit(target, label)));
+          list.append(button);
+        }
+        status.textContent = list.childElementCount + '개 매장';
+      };
+      liveSearch(input, filter);
+      filter();
+    });
+  });
+  function edit(target, label) {
+    actions.hidden = true;
+    results.innerHTML = `<h3>${esc(label)}</h3><form>
+      <label class="field"><span>상품명</span><input type="text" name="product" maxlength="100" required></label>
+      <label class="field"><span>판매가(원)</span><input type="text" name="price" inputmode="numeric" pattern="[0-9]{1,10}" required></label>
+      <p>분류와 세금을 확인하고 이지포스에서 직접 저장하세요. 사진은 부가정보B에서, 터치키는 터치키관리에서 설정하세요.</p>
+      <button type="submit" class="btn primary">이지포스에 입력하기</button></form>
+      <p>매장을 바꾸려면 이지포스에서 관리자로 돌아간 뒤 이 메뉴를 다시 여세요.</p>`;
+    const form = results.querySelector('form');
+    form.addEventListener('submit', event => {
+      event.preventDefault();
+      const name = form.elements.product.value.trim(), price = Number(form.elements.price.value);
+      if (busy || !name || price > 2147483647) return;
+      if (!confirm(label + '\n' + name + ' · ' + price.toLocaleString('ko-KR') + '원\n상품등록 화면에 입력할까요? 저장은 직접 해 주세요.')) return;
+      form.querySelector('button').disabled = true;
+      send({op:'draft', target, name, price}, () => {
+        status.textContent = '입력 완료 · 이지포스에서 매장과 상품을 확인하고 직접 저장하세요.';
+      });
+    });
+  }
 }
 
-export async function showProducts(main, { sb, esc, liveSearch, user, simulation }) {
+export async function showProducts(main, { sb, esc, liveSearch, user, desktop }) {
   const { data: profile, error } = await sb.from('profiles').select('id,role,status').eq('id', user).single();
   if (error || !main.isConnected || profile?.id !== user || profile.role !== 'admin' || profile.status !== 'approved') return;
-  const practice = simulation === true ? practiceSession() : null;
+  if (desktop) return showDesktop(main, sb, user, esc, liveSearch);
   main.innerHTML = `<div class="iss-head"><div><h2>이지포스 상품등록</h2>
-    <p>${practice ? '총관리자 전용 · 가상 매장 시험입니다. 실제 이지포스에 전송되지 않으며 메뉴를 나가면 초기화됩니다.' : '총관리자 전용 · 실제 이지포스에 등록됩니다.'}</p></div></div>
+    <p>총관리자 전용 · 실제 이지포스에 등록됩니다.</p></div></div>
     <section class="card ep-products" style="max-width:680px;margin:auto;padding:20px;overflow-wrap:anywhere">
       <div data-content></div><p role="status" aria-live="polite"></p></section>`;
   const root = main.querySelector('[data-content]'), msg = main.querySelector('[role=status]');
@@ -59,7 +142,6 @@ export async function showProducts(main, { sb, esc, liveSearch, user, simulation
   async function request(data) {
     const { data: { session } } = await sb.auth.getSession();
     if (!root.isConnected || session?.user.id !== user) throw Error();
-    if (practice) return practice(data);
     if (location.origin !== 'https://kiccpartner.ssokpos.com') throw Error();
     const res = await fetch('/api/partner-easypos', {
       method: 'POST', redirect: 'error', cache: 'no-store', credentials: 'omit',
@@ -79,7 +161,7 @@ export async function showProducts(main, { sb, esc, liveSearch, user, simulation
     root.replaceChildren();
     msg.textContent = '이지포스 연결을 확인하고 있습니다…';
     try {
-      if (!practice) {
+      {
         const { data, error } = await sb.rpc('my_easypos_link');
         if (error || data?.actor !== user || data?.admin_test !== true) {
           msg.textContent = '총관리자 시험 계정이 연결되지 않았습니다.';
@@ -154,7 +236,7 @@ export async function showProducts(main, { sb, esc, liveSearch, user, simulation
       <label class="field"><span>터치키 (선택)</span><select name="layout"><option value="">배치하지 않음</option>
       ${pages.map((p,i) => `<option value="${i}">${esc(p.group)} · ${p.page}쪽</option>`).join('')}</select></label>
       <div data-grid style="display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:4px"></div>
-      <button class="btn primary" type="submit">${practice ? '가상 매장에 시험 등록' : '이지포스에 등록'}</button>
+      <button class="btn primary" type="submit">이지포스에 등록</button>
       </fieldset></form><button class="btn primary" data-resume style="display:none">결과 확인 · 남은 단계 이어서</button>`;
     const form = get('form'), f = form.elements, grid = get('[data-grid]'), resume = get('[data-resume]');
     const back = get('[data-back]'), fields = get('fieldset');
@@ -222,19 +304,7 @@ export async function showProducts(main, { sb, esc, liveSearch, user, simulation
         root.innerHTML = '<button class="btn primary" data-next>같은 매장에 추가 등록</button> <button class="btn ghost" data-other>매장 변경</button>';
         get('[data-next]').onclick = () => load(target);
         get('[data-other]').onclick = stores;
-        if (practice) {
-          const { item, key, photo } = pending;
-          msg.textContent = [label, '시험 등록 완료', item.name, item.price.toLocaleString('ko-KR') + '원',
-            item.category, item.tax, key ? key.group + ' ' + key.page + '쪽 ' + key.position + '번' : '터치키 없음',
-            photo ? '사진 포함' : '사진 없음', '실제 전송 없음'].join(' · ');
-          if (photo) {
-            const thumb = document.createElement('img');
-            thumb.alt = '시험 등록한 상품 사진';
-            thumb.src = 'data:image/jpeg;base64,' + photo;
-            thumb.style.cssText = 'display:block;max-width:100%;max-height:200px;margin-bottom:16px';
-            root.prepend(thumb);
-          }
-        } else msg.textContent = label + ' · ' + pending.item.name + ' 등록 완료 · 상품코드 ' + result.code + ' (단말 동기화는 별도)';
+        msg.textContent = label + ' · ' + pending.item.name + ' 등록 완료 · 상품코드 ' + result.code + ' (단말 동기화는 별도)';
         pending = null;
         return;
       }
@@ -258,7 +328,7 @@ export async function showProducts(main, { sb, esc, liveSearch, user, simulation
         return;
       }
       if (!confirm(label + '\n' + item.name + ' · ' + item.price.toLocaleString('ko-KR') + '원 · ' + item.tax + (picture ? '\n사진 포함' : '\n사진 없음') +
-          (key ? '\n' + key.group + ' ' + key.page + '쪽 ' + key.position + '번' : '') + (practice ? '\n가상 매장에 시험 등록할까요? 실제 전송은 없습니다.' : '\n이 매장에 등록할까요?'))) return;
+          (key ? '\n' + key.group + ' ' + key.page + '쪽 ' + key.position + '번' : '') + '\n이 매장에 등록할까요?')) return;
       fields.disabled = back.disabled = true;
       pending = { op: 'product', hq, store, shop, item, key, revision,
         id: crypto.randomUUID(), photo: picture };
