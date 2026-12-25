@@ -127,6 +127,14 @@ function showDesktop(main, sb, user, esc, liveSearch) {
 export async function showProducts(main, { sb, esc, liveSearch, user, desktop }) {
   const { data: profile, error } = await sb.from('profiles').select('id,role,status').eq('id', user).single();
   if (error || !main.isConnected || profile?.id !== user || profile.role !== 'admin' || profile.status !== 'approved') return;
+  const production = location.origin === 'https://hoyskinw-hub.github.io' &&
+    location.pathname.startsWith('/kicc-partner/');
+  if (production || document.documentElement.hasAttribute('data-ep-trial')) {
+    const { openTrial } = await import('./easypos-web.js?v=5428baf');
+    if (main.isConnected) return openTrial(main, {sb, user, esc, liveSearch, photo,
+      endpoint: production ? 'https://erp.ssokpos.com/partner-easypos' : location.origin + '/trial'});
+    return;
+  }
   if (desktop) return showDesktop(main, sb, user, esc, liveSearch);
   main.innerHTML = `<div class="iss-head"><div><h2>이지포스 상품등록</h2>
     <p>총관리자 전용 · 실제 이지포스에 등록됩니다.</p></div></div>
