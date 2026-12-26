@@ -21,7 +21,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
           <p class="ep-hint">파트너센터 비밀번호가 아니라 이지포스 비밀번호입니다. 비밀번호는 이지포스 로그인에 한 번만 쓰고 저장하지 않습니다.</p>
         </form>
         <button class="btn ghost" data-start>이지포스 화면에서 직접 로그인</button>
-        <small>총관리자 전용 · 10분간 활동이 없거나 연결 후 30분이 지나면 종료됩니다.</small>
+        <small>총관리자 전용 · 여러 곳에서 동시에 쓸 수 있습니다. 로그인은 5분 안에 마쳐 주세요. 3분 넘게 쓰지 않으면 기다리는 곳에 자리를 넘길 수 있고, 10분간 활동이 없거나 연결 후 30분이 지나면 종료됩니다.</small>
       </div>
       <div role="status" aria-live="polite"></div>
       <div data-steps></div>
@@ -39,7 +39,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
   const root = main.querySelector('.ep-web'), get = q => root.querySelector(q);
   const steps = get('[data-steps]'), remote = get('.ep-remote'), status = get('[role=status]');
   const start = get('[data-start]'), end = get('[data-end]'), display = get('.ep-display');
-  let heartbeat, lastInput = Date.now(), session, socket, rfb, busy = false, opening, entered = false, target, item, code, image = '';
+  let heartbeat, lastInput = Date.now(), session, socket, rfb, busy = false, opening, waiting, entered = false, target, item, code, image = '';
   const welcome = get('[data-welcome]'), login = get('[data-login]');
   const {epid:account, eppw:secret} = login.elements;
   // Kept for this connection only: the choices of the last product in this store, and step times.
@@ -71,14 +71,25 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     return res.json();
   }
   for (const type of ['pointerdown','keydown','input']) {
-    root.addEventListener(type, () => { lastInput = Date.now(); }, true);
+    root.addEventListener(type, () => {
+      const back = Date.now() - lastInput > 30000;
+      lastInput = Date.now();
+      if (back) beat();     // The place is given away only while nobody is here.
+    }, true);
+  }
+  function beat() {
+    if (busy || !session || !rfb) return;
+    const ws = socket, idle = Math.round((Date.now() - lastInput) / 1000);
+    if (idle > 600) return stop();
+    request({op:'active', idle}).then(r => { if (socket === ws && r.status === 'denied') stop(); })
+      .catch(() => { if (socket === ws) stop(); });
   }
   function stop() {
     clearInterval(heartbeat);
     socket?.close();
     socket = rfb = session = target = item = code = null;
     image = banner = '';
-    opening = null;
+    opening = waiting = null;
     entered = false;
     secret.value = '';
     login.inert = false;
@@ -99,6 +110,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
   observer.observe(document.body, {subtree:true,childList:true});
   const messages = {
     denied:'총관리자 권한과 로그인 유효 시간을 확인하세요.',
+    full:'지금은 동시에 쓸 수 있는 자리가 모두 찼습니다. 잠시 후 다시 시도하세요.',
     busy:'다른 작업이 진행 중입니다. 잠시 후 다시 시도하세요.',
     category:'상품 분류 또는 과세 설정을 확인하지 못했습니다. 분류를 다시 선택하세요.',
     duplicate:'이미 요청한 작업입니다. 중복 등록을 막기 위해 중단했습니다.',
@@ -110,6 +122,8 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     menu:'매장은 열렸지만 상품등록 메뉴까지 가지 못했습니다. 같은 매장을 한 번 더 눌러 주세요.',
     name:'열린 매장의 이름이 목록과 달라 멈췄습니다. 저장된 것은 없습니다.',
     leave:'매장 목록으로 돌아가지 못했습니다. 연결을 종료하고 다시 로그인하세요.',
+    layout:'이 매장은 터치키 배열이 6×5가 아니라 여기서 배치할 수 없습니다. 이지포스에서 넣어 주세요.',
+    lookup:'터치키 상품 목록에서 방금 등록한 상품을 찾지 못했습니다.',
     login:'이지포스에 로그인하지 못했습니다. 아이디와 비밀번호를 확인하세요.',
     session:'이미 접속 중인 계정입니다.',
     attempts:'로그인에 여러 번 실패해 멈췄습니다. 계정 잠김을 막기 위해 비밀번호를 확인한 뒤 연결 종료 후 다시 시작하세요.',
@@ -135,7 +149,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       if (session !== activeSession || !root.isConnected) return;
       if (!result.ok) {
         if (result.status === 'denied') stop();
-        else if (rejected) rejected(result.status);
+        else if (rejected) rejected(result.status, result);
         tell((messages[result.status] || error) + (result.detail ? ' (' + result.detail + ')' : ''), 'error');
         return;
       }
@@ -187,7 +201,12 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       await new Promise((resolve, reject) => {
         const ws = new WebSocket(endpoint.replace(/^https:/, 'wss:') + '/screen');
         socket = ws;
-        ws.addEventListener('close', () => { reject(Error()); if (ws === socket) stop(); });
+        ws.addEventListener('close', e => {
+          reject(Error());
+          if (ws !== socket) return;
+          stop();
+          if (e.code === 4001) tell('3분 넘게 쓰지 않아 기다리던 다른 곳에 자리를 넘겼습니다. 다시 로그인하면 이어서 쓸 수 있습니다. 마지막 상품은 등록 여부를 확인하세요.');
+        });
         ws.addEventListener('open', () => {
           if (socket !== ws) return;
           ws.send(JSON.stringify({session,token:bearer}));
@@ -197,11 +216,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
             if (socket !== ws) return;
             end.hidden = false;
             lastInput = Date.now();
-            heartbeat = setInterval(() => {
-              if (busy || !session) return;
-              if (Date.now() - lastInput > 600000) return stop();
-              request({op:'active'}).then(r => { if (socket === ws && r.status === 'denied') stop(); }).catch(() => { if (socket === ws) stop(); });
-            }, 60000);
+            heartbeat = setInterval(beat, 60000);
             resolve();
           });
         });
@@ -210,13 +225,33 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     mine.catch(() => { if (opening === mine) opening = null; });
     return mine;
   }
-  async function opened() {
+  // Every place is taken: keep asking, so the operator does not have to press again.
+  async function opened(message) {
+    const mine = waiting = {}, until = Date.now() + 600000;
     try {
-      await connect();
-      return true;
+      while (true) {
+        try {
+          await connect();
+          return true;
+        } catch (e) {
+          if (waiting !== mine || !root.isConnected) return false;
+          if (e.message !== 'full' || Date.now() > until) throw e;
+          end.hidden = false;
+          tell('지금 쓰는 곳이 많아 순서를 기다리고 있습니다. 이 화면을 열어 두면 자리가 나는 대로 자동으로 연결합니다.', 'busy');
+          await new Promise(resolve => setTimeout(resolve, 4000));
+          if (waiting !== mine || !root.isConnected) return false;
+          lastInput = Date.now();
+        }
+      }
     } catch (e) {
+      end.hidden = true;
       if (root.isConnected) tell(messages[e.message] || '이지포스에 연결하지 못했습니다. 잠시 후 다시 시도하세요.', 'error');
       return false;
+    } finally {
+      if (waiting === mine) {
+        waiting = null;
+        if (session) tell(message, 'busy');
+      }
     }
   }
   function official(text) {
@@ -229,7 +264,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     if (busy) return;
     busy = start.disabled = login.inert = true;
     tell('로그인 화면을 연결하고 있습니다…', 'busy');
-    const ok = await opened();
+    const ok = await opened('로그인 화면을 연결하고 있습니다…');
     busy = start.disabled = login.inert = false;
     if (ok && session) official('대리점 계정으로 로그인하면 관리 매장을 자동으로 불러옵니다.');
   });
@@ -261,7 +296,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     busy = start.disabled = login.inert = true;
     tell('이지포스에 로그인하고 있습니다…', 'busy');
     let result;
-    if (await opened()) {
+    if (await opened('이지포스에 로그인하고 있습니다…')) {
       const active = session;
       result = await send(false);
       if (result.status === 'session' && session === active
@@ -474,7 +509,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     touch.addEventListener('change', () => { last.touch = touch.checked; });
 
     function entry() {
-      const name = title.value.trim(), digits = price.value.replace(/,/g, '');
+      const name = title.value.trim().replace(/\s+/g, ' '), digits = price.value.replace(/,/g, '');
       if (!name || !/^[0-9]{1,10}$/.test(digits) || Number(digits) > 2147483647) return null;
       return {name, price:Number(digits)};
     }
@@ -677,8 +712,23 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     async function place(group, page, position) {
       // Never retry a placement automatically after an uncertain outcome.
       area.inert = true;
-      const result = await run({op:'key',target,item,code,group,page,position}, null, '터치키에 넣고 있습니다…');
+      let safe = false;
+      const result = await run({op:'key',target,item,code,group,page,position}, null, '터치키에 넣고 있습니다…',
+        (reason, answer) => { safe = answer.safe === true; });
       if (!form.isConnected) return;
+      if (!result && safe) {
+        // 저장 was never pressed. Choosing again cannot place the product twice.
+        const reason = status.textContent;
+        const again = await run({op:'groups',target,item,code}, null, '터치키를 다시 불러오고 있습니다…');
+        if (!form.isConnected) return;
+        area.inert = false;
+        if (again?.groups?.length) {
+          keys(again.groups);
+          return tell('터치키는 아직 저장되지 않았습니다. 다시 골라 주세요. ' + reason, 'error');
+        }
+        note.push('⚠ 터치키 미등록');
+        return finish();
+      }
       last.group = group;
       const where = group + ' ' + page + '쪽 ' + position + '번';
       note.push(result ? '터치키 ' + where : '⚠ 터치키 미확인 · ' + where + '을 포스에서 확인하세요');
@@ -725,8 +775,8 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
           const b = document.createElement('button');
           b.type = 'button';
           b.className = 'btn';
-          b.textContent = occupied ? '사용' : String(i + 1);
-          b.setAttribute('aria-label', (i + 1) + (occupied ? '번 사용 중' : '번 빈칸'));
+          b.textContent = occupied ? result.names?.[i] || '사용' : String(i + 1);
+          b.setAttribute('aria-label', (i + 1) + (occupied ? '번 사용 중 ' + (result.names?.[i] || '') : '번 빈칸'));
           b.disabled = occupied;
           b.addEventListener('click', () => mark(i + 1));
           return b;

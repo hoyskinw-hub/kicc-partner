@@ -2173,3 +2173,4 @@ body { word-break: keep-all; overflow-wrap: break-word; }
 .ep-web .ep-secret { display:flex; gap:8px; } .ep-web .ep-secret input { flex:1; width:100%; } .ep-web .ep-secret .btn { min-height:50px; flex:none; }
 .ep-web .ep-keep { display:flex; gap:8px; align-items:center; min-height:44px; font-size:15px; } .ep-web .ep-keep input { width:20px; height:20px; accent-color:var(--brand-dark); }
 .ep-web [data-welcome] > .btn.ghost { margin:6px 0 10px; }
+.ep-web .ep-grid button:disabled { font-size:11.5px; line-height:1.25; padding:3px; overflow:hidden; overflow-wrap:anywhere; max-height:54px; font-weight:500; }
