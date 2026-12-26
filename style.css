@@ -2147,3 +2147,29 @@ body { word-break: keep-all; overflow-wrap: break-word; }
 @media (max-width:760px) {
   .hq-panel { max-height:68vh; max-height:68dvh; overflow-y:auto; overscroll-behavior:contain; }
 }
+.ep-web .ep-shops .ep-more { grid-column:1/-1; display:block; text-align:center; }
+.ep-web .ep-shops .ep-more::after { content:none; }
+
+/* 이지포스 상품등록 — 한 화면 등록 (12/26) */
+.ep-web .field > span small { font-weight:500; color:#526171; margin-left:4px; }
+.ep-web [data-categories] .ep-hint { margin:4px 0 0; }
+.ep-web .ep-chips { display:flex; flex-wrap:wrap; gap:8px; margin-top:6px; }
+.ep-web .ep-chips .btn { padding:0 16px; }
+.ep-web .ep-chips .btn[aria-checked=true], .ep-web .ep-chips .btn[aria-pressed=true], .ep-web .ep-grid .btn[aria-pressed=true] {
+  background:var(--brand-dark); border-color:var(--brand-dark); color:#fff; }
+.ep-web .ep-extra { display:flex; flex-wrap:wrap; gap:10px; align-items:center; margin-top:16px; }
+.ep-web .ep-extra .ep-file { flex:1 1 130px; min-height:72px; flex-direction:row; justify-content:center; margin:0; }
+.ep-web .ep-extra .ep-file img { width:52px; height:52px; }
+.ep-web .ep-extra [data-remove] { width:auto; margin:0; }
+.ep-web .ep-switch { flex:1 1 170px; display:flex; gap:10px; align-items:center; min-height:72px; padding:0 14px; border:1px solid #c4cfdb; border-radius:12px; cursor:pointer; box-sizing:border-box; }
+.ep-web .ep-switch input { width:22px; height:22px; flex:none; accent-color:var(--brand-dark); }
+.ep-web .ep-switch strong, .ep-web .ep-switch small { display:block; }
+.ep-web .ep-switch small { color:#526171; font-size:13px; }
+.ep-web .ep-success small { flex-basis:100%; color:#526171; font-size:12.5px; }
+.ep-web .ep-success[data-done] { margin-bottom:18px; }
+.ep-web .ep-success[data-warn] { background:var(--notice-soft); color:#983409; }
+.ep-web .ep-layout { align-items:center; }
+.ep-web [data-login] { max-width:420px; margin-top:14px; }
+.ep-web .ep-secret { display:flex; gap:8px; } .ep-web .ep-secret input { flex:1; width:100%; } .ep-web .ep-secret .btn { min-height:50px; flex:none; }
+.ep-web .ep-keep { display:flex; gap:8px; align-items:center; min-height:44px; font-size:15px; } .ep-web .ep-keep input { width:20px; height:20px; accent-color:var(--brand-dark); }
+.ep-web [data-welcome] > .btn.ghost { margin:6px 0 10px; }
