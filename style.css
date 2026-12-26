@@ -2174,3 +2174,58 @@ body { word-break: keep-all; overflow-wrap: break-word; }
 .ep-web .ep-keep { display:flex; gap:8px; align-items:center; min-height:44px; font-size:15px; } .ep-web .ep-keep input { width:20px; height:20px; accent-color:var(--brand-dark); }
 .ep-web [data-welcome] > .btn.ghost { margin:6px 0 10px; }
 .ep-web .ep-grid button:disabled { font-size:11.5px; line-height:1.25; padding:3px; overflow:hidden; overflow-wrap:anywhere; max-height:54px; font-weight:500; }
+
+/* 이지포스 한꺼번에 등록 */
+.ep-web .ep-mode { display:inline-flex; gap:4px; margin-top:14px; padding:4px; border-radius:12px; background:#e9eef4; }
+.ep-web .ep-mode .btn { border:0; background:transparent; color:#46566a; padding:0 16px; }
+.ep-web .ep-mode .btn[aria-pressed=true] { background:#fff; color:#1559bc; font-weight:700; }
+.ep-web .ep-trail[hidden], .ep-web [data-back][hidden] { display:none; }
+.ep-web .ep-recent { display:grid; gap:8px; margin-bottom:28px; }
+.ep-web .ep-recent .btn { display:block; text-align:left; padding:10px 14px; }
+.ep-web .ep-shops > .ep-hint { grid-column:1/-1; }
+.ep-web [data-load], .ep-web [data-go] + [data-info] { margin-top:14px; }
+.ep-web .ep-batch-head { display:flex; flex-wrap:wrap; gap:4px 12px; align-items:baseline; justify-content:space-between; }
+.ep-web .ep-batch-head h3 { margin:0; }
+.ep-web .ep-rows, .ep-web .ep-results { list-style:none; margin:16px 0; padding:0; }
+.ep-web .ep-rows { counter-reset:row; display:grid; gap:12px; }
+.ep-web .ep-rows li { counter-increment:row; position:relative; display:grid; gap:10px 12px; padding:14px 14px 14px 44px; border:1px solid #cfd7df; border-radius:12px;
+  grid-template-columns:minmax(0,1.6fr) minmax(0,1fr); }
+.ep-web .ep-rows li::before { content:counter(row); position:absolute; left:16px; top:15px; font-weight:700; color:#586778; font-variant-numeric:tabular-nums; }
+.ep-web .ep-rows .field { margin:0; }
+.ep-web .ep-rows .field input, .ep-web .ep-rows .field select { width:100%; height:46px; }
+.ep-web .ep-rows .ep-price b { bottom:10px; }
+.ep-web .ep-row-end { grid-column:1/-1; display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.ep-web .ep-row-end [data-del] { margin-left:auto; }
+.ep-web .ep-row-end [data-nophoto][hidden] { display:none; }
+.ep-web .ep-pick { position:relative; display:inline-flex; align-items:center; gap:8px; min-height:44px; cursor:pointer; }
+.ep-web .ep-pick:focus-within { outline:3px solid var(--brand); }
+.ep-web .ep-pick input { position:absolute; inset:0; width:100%; height:100%; opacity:0; cursor:pointer; }
+.ep-web .ep-pick img { width:32px; height:32px; border-radius:6px; object-fit:cover; }
+.ep-web .ep-rows .ep-bad { border-color:#c2571f; }
+.ep-web .ep-row-error { grid-column:1/-1; margin:0; color:#983409; font-size:14px; font-weight:600; }
+.ep-web progress { width:100%; height:8px; accent-color:var(--brand-dark); }
+.ep-web .ep-results li { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:2px 12px; padding:12px 0; border-top:1px solid #dfe5eb; }
+.ep-web .ep-results li:last-child { border-bottom:1px solid #dfe5eb; }
+.ep-web .ep-results span { margin-left:8px; color:#526171; font-variant-numeric:tabular-nums; white-space:nowrap; }
+.ep-web .ep-results b { font-size:14px; color:#586778; white-space:nowrap; }
+.ep-web .ep-results small { grid-column:1/-1; }
+.ep-web .ep-results small:empty { display:none; }
+.ep-web .ep-results [data-state=done] b { color:#1a6b45; }
+.ep-web .ep-results [data-state=failed] b, .ep-web .ep-results [data-state=check] b, .ep-web .ep-results [data-state=partial] b { color:#983409; }
+@media(max-width:560px) {
+  .ep-web .ep-mode { display:flex; } .ep-web .ep-mode .btn { flex:1; }
+  .ep-web .ep-rows li { padding:40px 12px 12px; grid-template-columns:minmax(0,1fr) minmax(0,1fr); }
+  .ep-web .ep-rows li::before { left:14px; top:12px; content:counter(row) '번'; }
+}
+
+/* 이지포스 상품등록 한 화면 */
+.ep-web .ep-mode[hidden] { display:none; }
+.ep-web .ep-problem { display:grid; gap:6px; justify-items:start; padding:14px; border:1px solid #e2b48f; border-radius:12px; background:#fff4e8; color:#7c2f0b; font-size:14px; }
+.ep-web .ep-problem span { overflow-wrap:anywhere; }
+.ep-web .ep-board-head { display:flex; align-items:center; justify-content:space-between; gap:10px; margin:14px 0 8px; }
+.ep-web .ep-board-head .ep-hint { margin:0; }
+.ep-web .ep-board-head select { width:auto; min-width:84px; height:44px; flex:none; }
+.ep-web .ep-board-head select[hidden] { display:none; }
+.ep-web [data-product] > .field { margin-top:18px; }
+.ep-web [data-product] > [data-save] { margin-top:22px; }
+.ep-web [data-product] .field > span small { display:inline; margin-left:6px; font-weight:400; }

@@ -1,15 +1,18 @@
 import RFB from './vendor/novnc/core/rfb.js';
 
-export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoint}) {
+export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoint, many:batches = false}) {
   main.innerHTML = `<section class="ep-web">
     <header class="ep-top"><h2>이지포스 상품등록</h2>
       <button class="btn small" data-end hidden>연결 종료</button></header>
+    <div class="ep-mode" role="group" aria-label="등록 방식"${batches ? '' : ' hidden'}>
+      <button class="btn small" data-single aria-pressed="true">하나씩 등록</button>
+      <button class="btn small" data-many aria-pressed="false">한꺼번에 등록</button></div>
     <ol class="ep-trail" aria-label="등록 순서">
-      <li aria-current="step">로그인</li><li>매장 선택</li><li>상품 등록</li><li>터치키</li>
-    </ol>
+      <li aria-current="step">로그인</li><li>매장 선택</li><li>상품·터치키</li></ol>
     <div class="card ep-work">
+      <div data-batch hidden></div>
       <div data-welcome>
-        <h3>이지포스 대리점 계정으로 로그인</h3>
+        <h3 data-purpose>이지포스 대리점 계정으로 로그인</h3>
         <form data-login>
           <label class="field"><span>이지포스 아이디</span><input name="epid" type="text" maxlength="40"
             autocomplete="section-easypos username" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="next"></label>
@@ -21,6 +24,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
           <p class="ep-hint">파트너센터 비밀번호가 아니라 이지포스 비밀번호입니다. 비밀번호는 이지포스 로그인에 한 번만 쓰고 저장하지 않습니다.</p>
         </form>
         <button class="btn ghost" data-start>이지포스 화면에서 직접 로그인</button>
+        <button class="btn ghost" data-back hidden>돌아가기</button>
         <small>총관리자 전용 · 여러 곳에서 동시에 쓸 수 있습니다. 로그인은 5분 안에 마쳐 주세요. 3분 넘게 쓰지 않으면 기다리는 곳에 자리를 넘길 수 있고, 10분간 활동이 없거나 연결 후 30분이 지나면 종료됩니다.</small>
       </div>
       <div role="status" aria-live="polite"></div>
@@ -84,7 +88,8 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     request({op:'active', idle}).then(r => { if (socket === ws && r.status === 'denied') stop(); })
       .catch(() => { if (socket === ws) stop(); });
   }
-  function stop() {
+  function stop(text) {
+    facts.clear();
     clearInterval(heartbeat);
     socket?.close();
     socket = rfb = session = target = item = code = null;
@@ -102,12 +107,89 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     remote.hidden = end.hidden = true;
     welcome.hidden = false;
     progress(0);
-    tell('연결이 종료됐습니다. 처리 중이던 상품은 등록 여부를 확인한 뒤 다시 시도하세요.');
+    tell(text ?? '연결이 종료됐습니다. 처리 중이던 상품은 등록 여부를 확인한 뒤 다시 시도하세요.');
+    settle(false);
+  }
+  // Batch mode shows the same login only when a connection is really needed, then runs one task with it.
+  const batch = get('[data-batch]'), purpose = get('[data-purpose]'), back = get('[data-back]'), signin = get('[data-signin]');
+  let many = false, task, finish;
+  function settle(ok) {
+    const resolve = finish;
+    task = finish = null;
+    if (!many) return;
+    welcome.hidden = true;
+    batch.hidden = false;
+    resolve?.(ok);
+  }
+  function signIn(text, work) {
+    task = work;
+    purpose.textContent = text;
+    batch.hidden = true;
+    welcome.hidden = back.hidden = false;
+    tell('');
+    root.scrollIntoView({block:'start'});
+    (account.value ? secret : account).focus({preventScroll:true});
+    return new Promise(resolve => { finish = resolve; });
+  }
+  async function perform() {
+    const id = session, work = task, current = () => session === id && root.isConnected && task === work;
+    const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+    try {
+      for (let failures = 0;;) {
+        const result = await request({op:entered && failures < 0 ? 'more' : 'directory'}).catch(() => ({}));
+        if (!current()) return;
+        if (result.status === 'denied') return stop(messages.denied);
+        if (result.connected && !entered) {
+          entered = remote.hidden = true;
+          rfb.viewOnly = true;
+          keyboard.blur();
+          tell('관리 매장을 확인하고 있습니다…', 'busy');
+        }
+        if (result.ok && result.stores) {
+          if (!result.more) break;
+          failures = -1;      // Only a page that must be scrolled answers in parts.
+        } else if (!result.waiting && result.status !== 'busy') {
+          if (['ownership', 'agency'].includes(result.status) || Math.abs(++failures) > 5) throw Error('관리 매장을 확인하지 못했습니다. 잠시 후 다시 시도하세요.');
+        }
+        await wait(result.stores ? 150 : 1000);
+        if (!current()) return;
+      }
+      const kept = await work();
+      if (!current()) return;
+      // A running batch no longer needs this page. Keep the key only to be able to stop it.
+      const key = session;
+      settle(true);
+      stop('');
+      if (kept) session = key;
+    } catch (e) {
+      if (current()) stop(e.message || '작업을 마치지 못했습니다. 잠시 후 다시 시도하세요.');
+      status.dataset.state = 'error';
+    }
+  }
+  async function mode(next) {
+    if (busy || many === next) return;
+    if ((socket || steps.childElementCount) && !confirm('지금 연결을 종료하고 바꿀까요? 저장 전 입력은 사라집니다.')) return;
+    many = false;
+    stop('');
+    many = next;
+    get('[data-single]').setAttribute('aria-pressed', String(!many));
+    get('[data-many]').setAttribute('aria-pressed', String(many));
+    get('.ep-trail').hidden = many;
+    back.hidden = true;
+    purpose.textContent = '이지포스 대리점 계정으로 로그인';
+    signin.textContent = many ? '로그인하고 진행' : '로그인하고 매장 불러오기';
+    welcome.hidden = many;
+    batch.hidden = !many;
+    if (many) {
+      const {openBatch} = await import('./easypos-batch.js?v=5f86bb8');
+      if (many && root.isConnected) openBatch(batch, {sb, user, esc, liveSearch, photo, request, signIn, tell});
+    } else batch.replaceChildren();
   }
   const observer = new MutationObserver(() => {
     if (!root.isConnected) { observer.disconnect(); stop(); }
   });
   observer.observe(document.body, {subtree:true,childList:true});
+  const facts = new Map();
   const messages = {
     denied:'총관리자 권한과 로그인 유효 시간을 확인하세요.',
     full:'지금은 동시에 쓸 수 있는 자리가 모두 찼습니다. 잠시 후 다시 시도하세요.',
@@ -123,6 +205,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     password:'이 매장은 이지포스에서 비밀번호 변경 창을 먼저 처리해야 합니다. 비밀번호는 바꾸지 않았습니다.',
     name:'열린 매장의 이름이 목록과 달라 멈췄습니다. 저장된 것은 없습니다.',
     leave:'매장 목록으로 돌아가지 못했습니다. 연결을 종료하고 다시 로그인하세요.',
+    group:'이 터치키 분류를 매장에서 찾지 못했습니다.',
     layout:'이 매장은 터치키 배열이 6×5가 아니라 여기서 배치할 수 없습니다. 이지포스에서 넣어 주세요.',
     lookup:'터치키 상품 목록에서 방금 등록한 상품을 찾지 못했습니다.',
     login:'이지포스에 로그인하지 못했습니다. 아이디와 비밀번호를 확인하세요.',
@@ -163,6 +246,9 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       busy = steps.inert = start.disabled = end.disabled = false;
     }
   }
+  click('[data-single]', () => mode(false));
+  click('[data-many]', () => mode(true));
+  click('[data-back]', () => { if (!busy) stop(''); });
   click('[data-end]', () => { if (confirm('이지포스 연결을 종료할까요? 저장 전 입력은 사라집니다.')) stop(); });
   click('[data-size]', () => {
     if (!rfb) return;
@@ -258,7 +344,8 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
   function official(text) {
     welcome.hidden = true;
     remote.hidden = false;
-    directory();
+    if (task) perform();
+    else directory();
     tell(text);
   }
   start.addEventListener('click', async () => {
@@ -314,7 +401,8 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         else localStorage.removeItem(remembered);
       } catch {}
       welcome.hidden = true;
-      directory();
+      if (task) perform();
+      else directory();
       tell('로그인했습니다. 관리 매장을 불러오고 있습니다…', 'busy');
     } else if (result.status === 'denied') stop();
     else if (result.status === 'challenge') official(messages.challenge + (result.detail ? ' (' + result.detail + ')' : ''));
@@ -473,6 +561,21 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     retry.onclick = () => { input.value = ''; failures = 0; load('directory'); };
     timer = setTimeout(() => load('directory'), 1200);
   }
+  // Requests to EasyPOS run one after another, also while the operator is typing.
+  let line = Promise.resolve();
+  function quiet(data) {
+    const id = session, job = line.then(async () => {
+      for (;;) {
+        if (session !== id || !root.isConnected) return {};
+        const result = await request(data).catch(() => ({}));
+        if (result.status !== 'busy') return result;
+        await new Promise(r => setTimeout(r, 300));
+      }
+    });
+    line = job.catch(() => {});
+    return job;
+  }
+  const why = result => (messages[result.status] || '이지포스 화면에서 확인하지 못했습니다.') + (result.detail ? ' (' + result.detail + ')' : '');
   function product() {
     item = code = null;
     image = '';
@@ -486,28 +589,131 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
           placeholder="예) 아이스 아메리카노" autocomplete="off" enterkeyhint="next"></label>
         <label class="field ep-price"><span>판매가</span><input name="price" type="text"
           inputmode="numeric" placeholder="0" autocomplete="off" maxlength="13" enterkeyhint="done"><b>원</b></label>
-        <div class="field"><span>분류 <small data-tax></small></span>
-          <div data-categories><p class="ep-hint">상품명과 판매가를 넣으면 매장 분류가 나옵니다.</p></div></div>
-        <div class="ep-extra">
+        <div class="field"><span>분류 <small data-tax></small></span><div data-categories></div></div>
+        <div class="field"><span>사진 <small>선택</small></span><div class="ep-extra">
           <label class="ep-file">
             <input type="file" accept="image/jpeg,image/png,image/webp" aria-label="상품 사진">
-            <img alt="상품 사진 미리보기" hidden>
-            <span><strong>＋ 사진</strong><small>선택</small></span>
+            <img alt="상품 사진 미리보기" hidden><span><strong>＋ 사진</strong></span>
           </label>
-          <button type="button" class="btn small" data-remove hidden>사진 삭제</button>
-          <label class="ep-switch"><input type="checkbox" name="touch"><span><strong>터치키에도 넣기</strong>
-            <small>${last.group ? esc(last.group) + ' · 첫 빈칸에 자동' : '등록 후 위치 선택'}</small></span></label>
-        </div>
+          <button type="button" class="btn small" data-remove hidden>사진 삭제</button></div></div>
+        <div class="field"><span>터치키 위치</span><div data-touch></div>
+          <div data-board hidden><div class="ep-board-head"><p class="ep-hint" data-spot></p>
+            <select aria-label="터치키 페이지"></select></div><div class="ep-grid"></div></div></div>
         <button class="btn primary block" data-save>등록</button>
         <button type="button" class="btn block" data-check hidden>저장 결과만 다시 조회</button>
       </form><div data-keys hidden></div>`;
     const form = get('[data-product]'), area = get('[data-keys]');
     const file = get('[type=file]'), preview = get('.ep-file img'), remove = get('[data-remove]');
-    const {product:title, price, touch} = form.elements, save = get('[data-save]'), check = get('[data-check]');
-    const box = get('[data-categories]'), formatter = new Intl.NumberFormat('ko-KR');
-    let ready, category = '', tax = '', photoBusy = false, note = [];
-    touch.checked = last.touch !== false;
-    touch.addEventListener('change', () => { last.touch = touch.checked; });
+    const {product:title, price} = form.elements, save = get('[data-save]'), check = get('[data-check]');
+    const box = get('[data-categories]'), touch = get('[data-touch]'), board = get('[data-board]');
+    const formatter = new Intl.NumberFormat('ko-KR');
+    // Read once per store, then kept for the following products.
+    const shop = facts.get(target) || facts.set(target, {boards:new Map()}).get(target);
+    let category = '', tax = '', photoBusy = false, note = [];
+    let group = last.group ?? '', page = 0, position = 0, look = 0;
+
+    const waitText = text => '<p class="ep-hint" data-wait>' + text + '</p>';
+    function failed(host, text, result, again) {
+      host.innerHTML = '<div class="ep-problem"><strong>' + esc(text) + '</strong><span>' + esc(why(result)) +
+        '</span><button type="button" class="btn small">다시 불러오기</button></div>';
+      host.querySelector('button').addEventListener('click', again);
+    }
+    async function loadCategories() {
+      if (!shop.categories) {
+        box.innerHTML = waitText('매장 분류를 불러오고 있습니다…');
+        const result = await quiet({op:'choices', target});
+        if (!form.isConnected) return;
+        if (result.status === 'denied') return stop();
+        if (!result.ok || !result.categories?.length) {
+          return failed(box, '분류를 불러오지 못했습니다', result.ok ? {detail:'매장에 분류가 없거나 목록을 읽지 못했습니다'} : result, loadCategories);
+        }
+        Object.assign(shop, {categories:result.categories, tax:result.tax});
+      }
+      tax = shop.tax;
+      get('[data-tax]').textContent = tax || '';
+      const names = shop.categories;
+      category = [category, last.category].find(c => names.includes(c)) || (names.length === 1 ? names[0] : '');
+      chips(box, names.map(c => [c, c.replace(/^\d+\s+/, '')]), category, c => { category = c; }, '상품 분류');
+    }
+    function chips(host, names, chosen, pick, label) {
+      host.innerHTML = '<div class="ep-chips" role="radiogroup"></div>';
+      host.firstChild.setAttribute('aria-label', label);
+      for (const [value, text] of names) {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'btn';
+        b.textContent = text;
+        b.setAttribute('role', 'radio');
+        b.setAttribute('aria-checked', String(value === chosen));
+        b.addEventListener('click', () => {
+          host.querySelectorAll('button').forEach(x => x.setAttribute('aria-checked', String(x === b)));
+          if (status.dataset.state === 'error') tell('');
+          pick(value);
+        });
+        host.firstChild.append(b);
+      }
+    }
+    async function loadKeys() {
+      if (!shop.groups) {
+        touch.innerHTML = waitText('터치키판을 불러오고 있습니다…');
+        const result = await quiet({op:'keys', target});
+        if (!form.isConnected) return;
+        if (!result.ok || !result.groups?.length) {
+          group = '';
+          return failed(touch, '터치키판을 불러오지 못했습니다. 상품만 먼저 등록할 수 있습니다', result, loadKeys);
+        }
+        shop.groups = result.groups;
+      }
+      if (group === '' && last.group === undefined || group && !shop.groups.includes(group)) group = shop.groups[0];
+      chips(touch, [...shop.groups.map(g => [g, g]), ['', '안 넣기']], group, g => { group = last.group = g; showBoard(0); }, '터치키 분류');
+      showBoard(0);
+    }
+    const spot = () => {
+      get('[data-spot]').textContent = position ? group + ' ' + page + '쪽 ' + position + '번에 넣습니다.' : '빈칸이 없습니다. 다른 쪽을 고르세요.';
+      label();
+      board.querySelectorAll('.ep-grid button').forEach((b, i) => b.setAttribute('aria-pressed', String(i + 1 === position)));
+    };
+    async function showBoard(number) {
+      const mine = ++look, wanted = group, grid = get('.ep-grid'), pages = get('[data-board] select');
+      position = page = 0;
+      board.hidden = !wanted;
+      label();
+      if (!wanted) return;
+      const key = n => wanted + '/' + n;
+      let result = shop.boards.get(key(number));
+      if (!result) {
+        grid.replaceChildren();
+        pages.hidden = true;
+        get('[data-spot]').textContent = '빈칸을 보고 있습니다…';
+        result = await quiet({op:'board', target, group:wanted, page:number});
+        if (!form.isConnected || mine !== look) return;
+        if (!result.ok) {
+          get('[data-spot]').textContent = '이 분류의 터치키판을 읽지 못했습니다. ' + why(result) + ' 다른 분류를 고르거나 안 넣기를 누르세요.';
+          return;
+        }
+        shop.boards.set(key(number), result);
+        shop.boards.set(key(result.page), result);
+      }
+      page = result.page;
+      position = result.used.indexOf(false) + 1;
+      pages.hidden = false;
+      pages.replaceChildren(...Array.from({length:result.count}, (_, i) => new Option((i + 1) + '쪽', String(i + 1))));
+      pages.value = String(page);
+      pages.onchange = () => showBoard(Number(pages.value));
+      grid.replaceChildren(...result.used.map((occupied, i) => {
+        const b = document.createElement('button');
+        b.type = 'button';
+        b.className = 'btn';
+        b.textContent = occupied ? result.names?.[i] || '사용' : String(i + 1);
+        b.setAttribute('aria-label', (i + 1) + (occupied ? '번 사용 중 ' + (result.names?.[i] || '') : '번 빈칸'));
+        b.disabled = occupied;
+        b.addEventListener('click', () => { position = i + 1; spot(); });
+        return b;
+      }));
+      spot();
+    }
+    loadCategories();
+    loadKeys();
 
     function entry() {
       const name = title.value.trim().replace(/\s+/g, ' '), digits = price.value.replace(/,/g, '');
@@ -516,7 +722,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     }
     function label() {
       const next = entry();
-      save.textContent = next ? formatter.format(next.price) + '원으로 등록' : '등록';
+      save.textContent = next ? formatter.format(next.price) + '원으로 등록' + (group && position ? ' · 터치키 ' + page + '쪽 ' + position + '번' : '') : '등록';
     }
     price.addEventListener('input', () => {
       const digits = price.value.replace(/,/g, '');
@@ -537,77 +743,6 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       if (e.target === title) price.focus();
       else e.target.blur();
     });
-
-    // The duplicate check and the unsaved row are prepared while the operator is still
-    // choosing a category or photo. Nothing is saved before the button is pressed.
-    function prepare() {
-      const next = entry();
-      if (!next || code || form.inert) return ready;
-      const key = JSON.stringify(next);
-      if (ready?.key === key && !ready.failed) return ready;
-      const before = ready, mine = ready = {key};
-      mine.done = (async () => {
-        await before?.done;
-        if (ready !== mine || !form.isConnected) return;
-        const ask = async data => {
-          for (;;) {
-            const result = await request(data).catch(() => ({}));
-            if (result.status !== 'busy' || !form.isConnected) return result;
-            await new Promise(r => setTimeout(r, 300));
-          }
-        };
-        item = null;
-        const result = await ask({op:'draft', target, ...next});
-        if (!form.isConnected) return;
-        if (result.status === 'denied') return stop();
-        if (!result.ok || !Array.isArray(result.categories) || !result.tax) {
-          mine.failed = result.status || 'draft';
-          if (ready === mine && !busy) tell(messages[mine.failed] || messages.draft, 'error');
-          return;
-        }
-        item = next;
-        if (status.dataset.state === 'error' && !busy) tell('');
-        choices(result);
-      })();
-      return mine;
-    }
-    for (const field of [title, price]) field.addEventListener('change', prepare);
-    // Typing a price does not blur the field on a phone. Start once typing has paused.
-    let pause;
-    form.addEventListener('input', () => {
-      clearTimeout(pause);
-      pause = setTimeout(() => { if (form.isConnected && !busy) prepare(); }, 900);
-    });
-
-    function choices(result) {
-      tax = result.tax;
-      get('[data-tax]').textContent = tax;
-      const names = [...new Set(result.categories.filter(c => c && !c.includes('선택')))];
-      category = [category, last.category].find(c => names.includes(c)) || (names.length === 1 ? names[0] : '');
-      if (!names.length) {
-        box.innerHTML = '<p class="ep-hint">이 매장에 상품 분류가 없습니다. 이지포스에서 분류를 먼저 만들어 주세요.</p>';
-        return;
-      }
-      box.innerHTML = '<div class="ep-chips" role="radiogroup" aria-label="상품 분류"></div>';
-      for (const c of names) {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.className = 'btn';
-        b.textContent = c.replace(/^\d+\s+/, '');
-        b.setAttribute('role', 'radio');
-        b.setAttribute('aria-checked', String(c === category));
-        b.addEventListener('click', () => {
-          category = c;
-          box.querySelectorAll('button').forEach(x => x.setAttribute('aria-checked', String(x === b)));
-          if (status.dataset.state === 'error') tell('');
-        });
-        box.firstChild.append(b);
-      }
-    }
-    if (last.category) {
-      category = last.category;
-      box.innerHTML = '<p class="ep-hint">' + esc(category.replace(/^\d+\s+/, '')) + ' (앞 상품과 같음)</p>';
-    }
 
     function setImage(value) {
       image = value;
@@ -640,7 +775,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       const dirty = !code && (image || title.value.trim());
       if (busy || dirty && !confirm('작성 중인 상품을 지우고 다른 매장을 고를까요?')) return;
       tell('매장 목록으로 돌아가고 있습니다…', 'busy');
-      await ready?.done;
+      await line;
       if (form.isConnected) run({op:'leave'}, () => { target = null; banner = ''; progress(1); directory(); },
         '매장 목록으로 돌아가고 있습니다…');
     });
@@ -654,14 +789,22 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         return (title.value.trim() ? price : title).focus();
       }
       began = performance.now();
-      const mine = prepare();
       form.inert = true;
-      tell('중복 상품을 확인하고 있습니다…', 'busy');
-      await mine.done;
-      if (!form.isConnected) return;
       const unlock = text => { form.inert = false; if (text) tell(text, 'error'); };
-      if (mine.failed) return unlock(messages[mine.failed] || messages.draft);
-      if (!category) return unlock('분류를 고른 뒤 등록을 눌러 주세요.');
+      if (!shop.categories) tell('매장 분류를 불러오고 있습니다…', 'busy');
+      await line;
+      if (!form.isConnected) return;
+      if (!category) return unlock(shop.categories ? '분류를 골라 주세요.' : '분류를 먼저 불러와야 등록할 수 있습니다. 분류 칸의 안내를 확인하세요.');
+      if (group && !position) return unlock('터치키 빈칸을 고르거나 안 넣기를 눌러 주세요.');
+      const next = entry();
+      tell('같은 이름의 상품이 있는지 확인하고 있습니다…', 'busy');
+      item = null;
+      const ready = await quiet({op:'draft', target, ...next});
+      if (!form.isConnected) return;
+      if (ready.status === 'denied') return stop();
+      if (!ready.ok) return unlock((messages[ready.status] || messages.draft) + (ready.detail ? ' (' + ready.detail + ')' : ''));
+      item = next;
+      tax = ready.tax;
       // A lost response may mean a successful write. Only offer a read-only lookup.
       const result = await run({op:'save',target,item,category,tax}, null, '상품을 등록하고 있습니다…', reason => {
         // Category validation is performed before any save is attempted.
@@ -671,7 +814,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       if (result?.code) return complete(result.code);
       if (form.inert) {
         form.inert = false;
-        [title, price, touch, file, remove, ...box.querySelectorAll('button')].forEach(el => { el.disabled = true; });
+        [title, price, file, remove, ...form.querySelectorAll('.field button, select')].forEach(el => { el.disabled = true; });
         save.hidden = true;
         check.hidden = false;
       }
@@ -693,19 +836,20 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         if (!form.isConnected) return;
         note.push(result ? '사진 등록' : '⚠ 사진 미확인 · 이지포스에서 확인하세요');
       }
-      if (!touch.checked) return finish();
+      if (!group) return finish();
       const result = await run({op:'groups',target,item,code}, null, '터치키 분류를 불러오고 있습니다…');
       if (!form.isConnected) return;
       if (!result?.groups?.length) {
         note.push(result ? '터치키 분류 없음' : '⚠ 터치키 미등록');
         return finish();
       }
-      // The operator already chose this group and saw "첫 빈칸에 자동" before pressing the button.
-      if (result.groups.includes(last.group)) {
-        const grid = await run({op:'grid',target,item,code,group:last.group,page:0}, null, '빈칸을 찾고 있습니다…');
+      // Only the key the operator saw and chose. If it was taken meanwhile, ask again.
+      if (result.groups.includes(group)) {
+        const grid = await run({op:'grid',target,item,code,group,page}, null, '고른 칸이 비어 있는지 확인하고 있습니다…');
         if (!form.isConnected) return;
-        const free = grid ? grid.used.indexOf(false) : -1;
-        if (free >= 0) return place(last.group, grid.page, free + 1);
+        if (grid?.used[position - 1] === false) return place(group, page, position);
+        shop.boards.clear();
+        if (grid) tell('고른 칸에 다른 상품이 들어왔습니다. 다른 칸을 골라 주세요.', 'error');
       }
       spent = performance.now() - began;
       keys(result.groups);
@@ -730,6 +874,13 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         note.push('⚠ 터치키 미등록');
         return finish();
       }
+      // Remember the filled key, so the board is ready at once for the next product.
+      const seen = shop.boards.get(group + '/' + page);
+      if (result && seen) {
+        seen.used[position - 1] = true;
+        (seen.names ||= [])[position - 1] = item.name;
+        if (!seen.used.includes(false)) shop.boards.delete(group + '/0');
+      } else shop.boards.clear();
       last.group = group;
       const where = group + ' ' + page + '쪽 ' + position + '번';
       note.push(result ? '터치키 ' + where : '⚠ 터치키 미확인 · ' + where + '을 포스에서 확인하세요');
@@ -749,7 +900,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     }
 
     function keys(groups) {
-      progress(3);
+      progress(2);
       form.hidden = true;
       area.hidden = false;
       area.innerHTML = `<div class="ep-success"><strong>${esc(item.name)} 등록 완료</strong><span>터치키 위치만 고르면 끝납니다.</span></div>
@@ -758,7 +909,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
           <select aria-label="페이지"></select></div><div class="ep-grid"></div>
           <button type="button" class="btn primary block" data-place></button></div>
         <button type="button" class="btn block" data-skip>터치키는 나중에</button>`;
-      const grid = get('.ep-grid'), page = get('[data-slots] select'), go = get('[data-place]');
+      const grid = area.querySelector('.ep-grid'), page = get('[data-slots] select'), go = get('[data-place]');
       let group, position;
       const mark = n => {
         position = n;
