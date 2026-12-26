@@ -25,7 +25,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         </form>
         <button class="btn ghost" data-start>이지포스 화면에서 직접 로그인</button>
         <button class="btn ghost" data-back hidden>돌아가기</button>
-        <small>총관리자 전용 · 여러 곳에서 동시에 쓸 수 있습니다. 로그인은 5분 안에 마쳐 주세요. 3분 넘게 쓰지 않으면 기다리는 곳에 자리를 넘길 수 있고, 10분간 활동이 없거나 연결 후 30분이 지나면 종료됩니다.</small>
+        <small>총관리자 전용 · 다른 사람이 쓰고 있으면 자리가 날 때 자동으로 연결됩니다. 로그인은 5분 안에 마쳐 주세요. 3분 넘게 쓰지 않으면 기다리는 곳에 자리를 넘길 수 있고, 10분간 활동이 없거나 연결 후 30분이 지나면 종료됩니다.</small>
       </div>
       <div role="status" aria-live="polite"></div>
       <div data-steps></div>
@@ -181,7 +181,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     welcome.hidden = many;
     batch.hidden = !many;
     if (many) {
-      const {openBatch} = await import('./easypos-batch.js?v=5f86bb8');
+      const {openBatch} = await import('./easypos-batch.js?v=9e24d06');
       if (many && root.isConnected) openBatch(batch, {sb, user, esc, liveSearch, photo, request, signIn, tell});
     } else batch.replaceChildren();
   }
@@ -205,6 +205,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     password:'이 매장은 이지포스에서 비밀번호 변경 창을 먼저 처리해야 합니다. 비밀번호는 바꾸지 않았습니다.',
     name:'열린 매장의 이름이 목록과 달라 멈췄습니다. 저장된 것은 없습니다.',
     leave:'매장 목록으로 돌아가지 못했습니다. 연결을 종료하고 다시 로그인하세요.',
+    keymenu:'이지포스 터치키 메뉴를 열지 못했습니다.',
     group:'이 터치키 분류를 매장에서 찾지 못했습니다.',
     layout:'이 매장은 터치키 배열이 6×5가 아니라 여기서 배치할 수 없습니다. 이지포스에서 넣어 주세요.',
     lookup:'터치키 상품 목록에서 방금 등록한 상품을 찾지 못했습니다.',
