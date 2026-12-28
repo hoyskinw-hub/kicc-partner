@@ -57,7 +57,9 @@ textarea { min-height: 140px; resize: vertical; }
 /* ---------- shell ---------- */
 .top { background: #fff; border-bottom: 1px solid var(--line); position: sticky; top: 0; z-index: 5; }
 .top-in { max-width: 1080px; margin: 0 auto; padding: 0 20px; display: flex; align-items: center; gap: 16px; height: 60px; }
-.brand { cursor: pointer; font-weight: 800; letter-spacing: -.02em; font-size: 17px; }
+.brand { display: inline-flex; align-items: center; gap: .35em; padding: 0; border: 0; background: none; color: inherit;
+  cursor: pointer; font: inherit; font-weight: 800; letter-spacing: -.02em; font-size: 17px; white-space: nowrap; }
+.brand svg { width: 3.65em; height: auto; flex: none; }
 .brand small { color: var(--muted); font-weight: 500; margin-left: 6px; font-size: 13px; }
 .who { margin-left: auto; color: var(--muted); font-size: 13px; display: flex; align-items: center; gap: 10px; }
 .who b { color: var(--ink); }
@@ -897,7 +899,7 @@ mark { background: #fff1a8; color: inherit; border-radius: 3px; padding: 0 1px; 
   /* 1. 상단: 스크롤하면 같이 올라가게(화면 30% 차지 문제), 한 줄로 압축 */
   .top { position: static; }
   .top-in { padding: 10px 14px 8px; gap: 4px 8px; }
-  .top-in .brand { font-size: 16px; }
+  .top-in .brand { font-size: clamp(14px, 4vw, 16px); }
   .who { width: auto; margin-left: auto; gap: 6px; font-size: 12.5px; }
   .who { order: 2; }
   .gsearch { order: 3; flex: 1 0 100%; margin: 4px 0 0; }
@@ -1769,6 +1771,12 @@ body { word-break: keep-all; overflow-wrap: break-word; }
   .top-in { flex-wrap: wrap; }
   .who { gap: 6px; }
   .who .btn.small, .site-btn-m { padding: 5px 10px; font-size: 12.5px; }
+}
+@media (max-width: 400px) {
+  .top-in { padding-inline: 10px; column-gap: 5px; }
+  .who { gap: 4px; }
+  .who-me { padding-inline: 2px; }
+  .who .btn.small, .site-btn-m { padding-inline: 6px; }
 }
 @media (max-width: 640px) {
   .list .item { gap: 5px; padding: 13px 16px; }
