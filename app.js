@@ -1,7 +1,7 @@
 import { createClient } from './vendor/supabase.js';   // 외부 CDN 대신 사이트에 둔 사본 (보안: 공급망)
 import { marked } from './vendor/marked.js';
 import DOMPurify from './vendor/purify.js';
-import { renderWorkbook, renderPdfThumb, loadPdfBytes, pdfTextItems } from './viewer.js?v=9e24d06';
+import { renderWorkbook, renderPdfThumb, loadPdfBytes, pdfTextItems } from './viewer.js?v=a5ff3df';
 
 const cfg = window.PORTAL_CONFIG || {};
 
@@ -115,9 +115,10 @@ const PRIVACY_HTML = `<div class="pv-terms"><b>개인정보 수집·이용 동�
   <tr><th>보유 기간</th><td>탈퇴(계정 삭제) 시까지. 단, 관련 법령에서 보존을 정한 기록은 그 기간 동안 보관</td></tr></table>
   <p>동의를 거부할 수 있으나, 거부하면 파트너센터를 이용할 수 없습니다. 개인정보 처리자: (주)한국정보통신</p></div>`;
 // 기존 가입자: 동의 기록이 없으면 한 번 동의를 받음
-async function ensurePrivacy(user) {
-  if (user?.user_metadata?.privacy_agreed_at) return true;
-  return new Promise((resolve) => {
+let privacyAsk = null;   // 시작 처리가 겹쳐 불려도 동의 창은 하나만
+function ensurePrivacy(user) {
+  if (user?.user_metadata?.privacy_agreed_at) return Promise.resolve(true);
+  return privacyAsk ||= new Promise((resolve) => {
     const w = document.createElement('div'); w.className = 'modal-bg';
     w.innerHTML = `<div class="modal card" role="dialog" aria-modal="true"><h3>개인정보 수집·이용 동의</h3>
       <p class="hint">파트너센터를 계속 이용하려면 아래 내용에 동의해 주세요.</p>${PRIVACY_HTML}
@@ -126,12 +127,12 @@ async function ensurePrivacy(user) {
     document.body.appendChild(w);
     const ok = w.querySelector('#pvOk'), yes = w.querySelector('#pvYes');
     ok.onchange = () => { yes.disabled = !ok.checked; };
-    w.querySelector('#pvNo').onclick = () => { w.remove(); logout(); resolve(false); };
+    w.querySelector('#pvNo').onclick = () => { w.remove(); privacyAsk = null; logout(); resolve(false); };
     yes.onclick = async () => {
       yes.disabled = true;
       const { error } = await sb.auth.updateUser({ data: { privacy_agreed_at: new Date().toISOString(), privacy_ver: PRIVACY_VER } });
       if (error) { yes.disabled = false; return fail(error); }
-      w.remove(); resolve(true);
+      w.remove(); privacyAsk = null; resolve(true);
     };
   });
 }
@@ -600,7 +601,7 @@ async function loadBadges() {
   const key = `${me.id}|${seenN}|${seenL}`;
   if (badgeCache && badgeCache.key === key && Date.now() - badgeCache.at < 20000) return badgeCache.v;
   const z = Promise.resolve({}), agencySide = !isAdmin() && !isProspect() && me.agency_code;
-  const [pend, mm, nn, nl, docs, ob, ct, mo, qs, oo, on] = await Promise.all([
+  const [pend, mm, nn, nl, docs, ob, ct, mo, qs, oo, od, on] = await Promise.all([
     isAdmin() ? sb.from('profiles').select('id', { count: 'exact', head: true }).eq('status', 'pending') : z,
     isOwner() ? sb.rpc('my_members') : z,
     sb.from('notices').select('id', { count: 'exact', head: true }).gt('created_at', seenN),
@@ -612,6 +613,7 @@ async function loadBadges() {
     isAdmin() ? sb.from('posts').select('id',{count:'exact',head:true}).eq('kind','question').in('question_state',Q_ACTIVE)
       : agencySide ? sb.from('posts').select('id,comments(author_role,created_at)').eq('agency_code', me.agency_code).eq('kind', 'question').order('last_activity', { ascending: false }).limit(100) : z,
     agencySide ? sb.rpc('order_open') : z,
+    agencySide ? sb.from('orders').select('id', { count: 'exact', head: true }).eq('agency_code', me.agency_code) : z,
     isAdmin() ? sb.from('orders').select('id', { count: 'exact', head: true }).is('mailed_at', null).neq('status', 'canceled') : z,
   ]);
   // 문의 알림: 본사 = 답변이 필요한 문의 수 / 대리점 = 아직 읽지 않은 새 답변 수
@@ -627,7 +629,7 @@ async function loadBadges() {
     pendingCnt: pend.count || 0,
     memberPending: (mm.data || []).filter((m) => m.status === 'pending').length,
     newNotice: nn.count || 0, newLib: nl.count || 0,
-    newDocs: docs.error ? 0 : docs.count || 0, obPending: ob.count || 0, orderOpen: !oo.error && oo.data === true, orderNew: on.error ? 0 : on.count || 0, orderReady: isAdmin() && !on.error,
+    newDocs: docs.error ? 0 : docs.count || 0, obPending: ob.count || 0, orderOpen: !oo.error && (oo.data === true || !!od.count), orderNew: on.error ? 0 : on.count || 0, orderReady: isAdmin() && !on.error,
     ctCnt: ct.count || 0, ctReady: (isAdmin() || isOwner()) && !ct.error,
     menuHidden: agencySide && !mo.error && mo.data ? mo.data.hidden || [] : [],
     qCnt,
@@ -769,7 +771,7 @@ async function render() {
     if (st.tab === 'order') return isAdmin() ? viewHome(main, { pendingCnt }) : await viewOrder(main);
     if (st.tab === 'orders') return isAdmin() ? await viewOrdersAdmin(main) : viewHome(main, { pendingCnt });
     if (st.tab === 'easypos' && isSuper() && me.status === 'approved') {
-      const { showProducts } = await import('./easypos.js?v=9e24d06');
+      const { showProducts } = await import('./easypos.js?v=a5ff3df');
       if (!main.isConnected || !isSuper() || st.tab !== 'easypos') return;
       return showProducts(main, { sb, esc, liveSearch, user: me.id });
     }
@@ -1286,6 +1288,13 @@ async function viewInbox(main) {
     const [stats,people]=await Promise.all([sb.rpc('question_metrics'),sb.from('profiles').select('id,contact_name').in('role',['admin','manager'])]);
     if (stats.error || people.error) { box.textContent='집계를 불러오지 못했습니다.'; return; }
     const names=new Map(people.data.map(x=>[x.id,x.contact_name]));
+    // 본사 담당자(팀장)는 다른 담당자 계정을 읽을 수 없어 담당자 매핑표의 이름을 씀
+    const ask=agencies.filter(a=>a.manager_id&&!names.has(a.manager_id));
+    if (ask.length) {
+      const {data:map}=await sb.from('hq_agency_map').select('agency_code,mgr_name').in('agency_code',ask.map(a=>a.code));
+      const nm=new Map((map||[]).map(x=>[x.agency_code,x.mgr_name]));
+      ask.forEach(a=>{ if(nm.get(a.code)) names.set(a.manager_id,nm.get(a.code)); });
+    }
     box.innerHTML=stats.data.length?`<p class="hint">목록 필터와 무관한 현재 담당자 기준입니다. 평균 첫 답변 시간은 답변이 있는 문의만 계산합니다.</p>
       <table class="tbl"><thead><tr><th>담당자</th><th>접수</th><th>답변 필요</th><th>기한 경과</th><th>평균 첫 답변</th></tr></thead>
       <tbody>${stats.data.map(r=>`<tr><td>${esc(r.manager_id?names.get(r.manager_id)||'본사 담당자':'총관리자 직접')}</td>
@@ -1567,16 +1576,16 @@ async function viewHqMap(main) {
 async function viewUsers(main) {
   const [{ data: users, error }, dir] = await Promise.all([
     sb.from('profiles').select('*').order('created_at', { ascending: false }),
-    isSuper() ? sb.from('agency_directory').select('code,name') : Promise.resolve({ data: [] }),
+    isSuper() ? sb.from('agency_directory').select('code,name') : sb.rpc('unopened_agencies'),
   ]);
   if (error) throw error;
-  // 총관리자: 포털에 아직 없는 대리점도 전사 코드표(agency_directory)에서 골라 연결 → 승인 때 포털 대리점으로 자동 추가
+  // 포털에 아직 없는 대리점도 코드표에서 골라 연결 → 승인 때 포털 대리점으로 자동 추가 (총관리자 = 전체, 담당자 = 자기 담당만)
   const have = new Set(agencies.map((a) => a.code));
   const pickList = [...agencies, ...(dir.data || []).filter((d) => !have.has(d.code)).map((d) => ({ code: d.code, name: d.name, fromDir: true }))]
     .sort((x, y) => (Number(x.code) || 1e9) - (Number(y.code) || 1e9) || String(x.code).localeCompare(String(y.code)));
   const opts = (sel) => `<option value="">— 대리점 선택 —</option>` + pickList.map((a) => `<option value="${esc(a.code)}" ${a.code === sel ? 'selected' : ''}>${esc(a.code)} · ${esc(a.name)}</option>`).join('');
   const guess = (u) => pickList.find((a) => a.code === (u.requested_code || '').trim())?.code
-    || pickList.find((a) => u.requested_name && (a.name.replace(/㈜|\(주\)|주식회사|\s/g, '').includes(u.requested_name.replace(/㈜|\(주\)|주식회사|\s/g, ''))))?.code || '';
+    || pickList.find((a) => agNorm(u.requested_name) && agNorm(a.name).includes(agNorm(u.requested_name)))?.code || '';
   const pending = users.filter((u) => u.status === 'pending');
   const approved = users.filter((u) => u.status === 'approved' && u.role === 'agency');
   const rejected = users.filter((u) => u.status === 'rejected');
@@ -1638,7 +1647,8 @@ async function viewUsers(main) {
       if (!code) return toast('연결할 대리점을 선택하세요.', true);
       const nw = pickList.find((a) => a.code === code && a.fromDir);
       if (nw) { // 포털에 처음 들어오는 대리점: 전사 코드표 이름으로 대리점 등록
-        const { error: ae } = await sb.from('agencies').upsert({ code: nw.code, name: nw.name }, { onConflict: 'code', ignoreDuplicates: true });
+        const { error: ae } = isSuper() ? await sb.from('agencies').upsert({ code: nw.code, name: nw.name }, { onConflict: 'code', ignoreDuplicates: true })
+          : await sb.rpc('open_agency', { acode: nw.code });
         if (ae) return fail(ae);
         agencies.push({ code: nw.code, name: nw.name });
       }
@@ -1814,6 +1824,8 @@ async function viewAgencies(main) {
       const { error } = await sb.from('agencies').update({ name: tr.querySelector('.nm').value.trim() }).eq('code', code);
       if (error) return fail(error); toast('저장했습니다.'); boot();
     } else {
+      const n = (byAg[code] || []).length;
+      if (n) return toast(`승인된 사용자가 ${n}명 있어 삭제할 수 없습니다. [가입 승인]에서 먼저 이용 중지하거나 다른 대리점으로 옮겨 주세요.`, true);
       if (!confirm(`${code} 대리점을 삭제할까요?\n이 대리점의 게시글·자료 기록도 함께 삭제됩니다.`)) return;
       const { error } = await sb.from('agencies').delete().eq('code', code);
       if (error) return fail(error);
@@ -2927,9 +2939,10 @@ const DOC_KINDS = ['정산', '지급내역', '지급차감', '세금계산서', 
 const kb = (n) => !n ? '' : n > 1048576 ? `${(n / 1048576).toFixed(1)}MB` : `${Math.max(1, Math.round(n / 1024))}KB`;
 const ymNow = (off = 0) => { const d = new Date(); d.setMonth(d.getMonth() + off); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`; };
 async function docDownload(d) {
+  const first = !isAdmin() && !d.first_viewed_at;   // 부른 쪽이 바로 '봤음'으로 바꾸므로 기다리기 전에 판단
   const { data, error } = await sb.storage.from(BUCKET).createSignedUrl(d.storage_path, 120, { download: d.file_name });
   if (error) return fail(error);
-  if (!isAdmin() && !d.first_viewed_at) sb.rpc('mark_doc_viewed', { did: d.id }).then(() => {});
+  if (first) sb.rpc('mark_doc_viewed', { did: d.id }).then(() => {});
   window.location.href = data.signedUrl;
 }
 function docRowsHtml(list, admin) {
@@ -2954,7 +2967,7 @@ async function viewSettle(main) {
       ${docRowsHtml(data.filter((d) => d.period === p), false)}</section>`).join('') : '<div class="card empty">아직 올라온 정산·지급 자료가 없습니다.</div>'}
     <p class="muted small">자료 내용이 다르거나 궁금한 점은 1:1 문의로 남겨 주세요.</p>`;
   bindSettleSeg(main);
-  main.querySelectorAll('[data-ddl]').forEach((b) => b.onclick = () => { const d = data.find((x) => x.id === Number(b.dataset.ddl)); docDownload(d); d.first_viewed_at = d.first_viewed_at || new Date().toISOString(); b.closest('.doc-row').querySelector('.new')?.remove(); });
+  main.querySelectorAll('[data-ddl]').forEach((b) => b.onclick = () => { const d = data.find((x) => x.id === Number(b.dataset.ddl)); docDownload(d); d.first_viewed_at = d.first_viewed_at || new Date().toISOString(); b.closest('.doc-row').querySelector('.doc-new')?.remove(); });
 }
 // 파일 이름(또는 엑셀 안의 '대리점코드' 칸)으로 대리점 찾기
 async function guessAgency(file) {
@@ -2982,7 +2995,7 @@ async function guessAgency(file) {
 }
 async function viewSettleAdmin(main) {
   if (NS_ON && (st.sSeg || 'naver') === 'naver') {
-    main.innerHTML = `<div class="iss-head"><div><h2>정산·지급</h2><p>원본 엑셀을 올리면 대리점코드별로 나눠 저장합니다. <b>공개</b>한 달만 해당 대리점 대표자에게 보입니다.</p></div></div>${settleSeg('naver')}<div id="nsBox"></div>`;
+    main.innerHTML = `<div class="iss-head"><div><h2>정산·지급</h2><p>원본 엑셀을 올리면 대리점코드별로 나눠 저장합니다. <b>공개</b>한 달만 해당 대리점(대표자·직원)에게 보입니다.</p></div></div>${settleSeg('naver')}<div id="nsBox"></div>`;
     bindSettleSeg(main); return naverAdminView(main.querySelector('#nsBox'));
   }
   const per = st.sdP || ymNow(-1);
@@ -2992,7 +3005,7 @@ async function viewSettleAdmin(main) {
   const list = data.filter((d) => !q || `${agencyName(d.agency_code)}${d.agency_code}${d.title}`.includes(q));
   const got = new Set(data.map((d) => d.agency_code)), seenN = data.filter((d) => d.first_viewed_at).length;
   const agOpts = `<option value="">— 대리점 선택 —</option>${agencies.map((a) => `<option value="${esc(a.code)}">${esc(a.code)} · ${esc(a.name)}</option>`).join('')}`;
-  main.innerHTML = `<div class="iss-head"><div><h2>정산·지급 자료</h2><p>대리점별 정산서·지급내역을 올리면 해당 대리점 <b>대표자</b>만 볼 수 있습니다. 대리점에는 '새 정산·지급 자료' 알림이 뜹니다.</p></div></div>${settleSeg('files')}
+  main.innerHTML = `<div class="iss-head"><div><h2>정산·지급 자료</h2><p>대리점별 정산서·지급내역을 올리면 해당 대리점의 <b>대표자와 직원</b>만 볼 수 있습니다. 대리점에는 '새 정산·지급 자료' 알림이 뜹니다.</p></div></div>${settleSeg('files')}
     <section class="card sd-up">
       <h3>자료 올리기</h3>
       <div class="sd-opts"><label>정산월 <input type="month" id="sdPer" value="${esc(per)}"></label>
@@ -3393,7 +3406,7 @@ async function naverAdminView(el) {
   el.innerHTML = `${isSuper() ? `<section class="card sd-up ns-up"><h3>정산 엑셀 올리기</h3>
       <div class="ns-ups"><label class="sd-drop" id="nsDrop"><input type="file" id="nsFile" accept=".xlsx,.xls" hidden><b>① 네이버 정산 엑셀 (매달)</b><span>네이버에서 받은 전체 대리점 파일 · '집계'·가맹점 상세 시트를 대리점별로 나눕니다</span></label>
       <label class="sd-drop" id="nsDedDrop"><input type="file" id="nsDedFile" accept=".xlsx,.xls" hidden><b>② 설치수수료 지급차감 엑셀</b><span>'Npay connect 설치수수료 정산 … 지급차감분' 최신본 · 파일 이름 날짜(예: _20261224_)까지의 지급분을 달마다 반영 (그 뒤 예정분 제외) · 대리점별 '지급차감 전체 내역' 엑셀도 함께 만듦</span></label></div>
-      <p class="muted small">올린 뒤 <b>공개</b>를 눌러야 대리점(대표자)에게 보입니다.</p>
+      <p class="muted small">올린 뒤 <b>공개</b>를 눌러야 대리점(대표자·직원)에게 보입니다.</p>
       <div id="nsPrev"></div></section>` : ''}
     ${months.length ? `<div class="ns-bar ns-mbar"><div class="ns-mleft"><select id="nsMon" class="ns-msel">${months.map((m) => `<option value="${m.month}" ${m.month === M.month ? 'selected' : ''}>${m.month.replace('-', '년 ')}월${m.published ? '' : ' (비공개)'}</option>`).join('')}</select>
         <span class="ns-badge ${M.published ? 'on' : ''}">${M.published ? `공개 중 · ${ago(M.published_at)}` : '비공개 · 대리점에 안 보임'}</span>
@@ -3426,7 +3439,7 @@ async function naverAdminView(el) {
     });
   });
   const pub = el.querySelector('#nsPub'); if (pub) pub.onclick = async () => {
-    if (!confirm(M.published ? `${M.month} 네이버 정산을 대리점에서 숨길까요?` : `${M.month} 네이버 정산을 대리점(대표자)에게 공개할까요?\n각 대리점은 자기 코드 내역만 봅니다.`)) return;
+    if (!confirm(M.published ? `${M.month} 네이버 정산을 대리점에서 숨길까요?` : `${M.month} 네이버 정산을 대리점(대표자·직원)에게 공개할까요?\n각 대리점은 자기 코드 내역만 봅니다.`)) return;
     const { error: e } = await sb.from('naver_settle_months').update({ published: !M.published, published_at: M.published ? null : new Date().toISOString() }).eq('month', M.month);
     if (e) return fail(e); toast(M.published ? '공개를 취소했습니다.' : '대리점에 공개했습니다.'); render();
   };
@@ -3441,7 +3454,7 @@ async function naverAdminView(el) {
   const takeDed = async (file) => {
     const pv = el.querySelector('#nsPrev'); pv.innerHTML = '<p class="muted">지급차감 엑셀 읽는 중… (20MB 파일은 30초 정도 걸립니다)</p>';
     try {
-      const [X, { parseNaverDed, saveNaverDed, dedCutoff, splitNaverDed, uploadDedSplit }] = await Promise.all([loadXLSX(), import('./naver-ded.js?v=9e24d06')]);
+      const [X, { parseNaverDed, saveNaverDed, dedCutoff, splitNaverDed, uploadDedSplit }] = await Promise.all([loadXLSX(), import('./naver-ded.js?v=a5ff3df')]);
       const buf = await file.arrayBuffer();
       const P = parseNaverDed(X, buf, dedCutoff(file.name, todayStr()));   // 파일 이름 날짜(…_20261224_…)까지는 확정으로 봄
       const has = new Set(months.map((m) => m.month)), dF = (d) => d.slice(2).replace(/-/g, '.');
@@ -3474,7 +3487,7 @@ async function naverAdminView(el) {
   const take = async (file) => {
     const pv = el.querySelector('#nsPrev'); pv.innerHTML = '<p class="muted">엑셀 읽는 중… (큰 파일은 10초 정도 걸립니다)</p>';
     try {
-      const [X, { parseNaverSettle }] = await Promise.all([loadXLSX(), import('./naver-settle.js?v=9e24d06')]);
+      const [X, { parseNaverSettle }] = await Promise.all([loadXLSX(), import('./naver-settle.js?v=a5ff3df')]);
       const P = parseNaverSettle(X, await file.arrayBuffer()), A = Object.values(P.agencies);
       const S = (k) => A.reduce((a, x) => a + (x[k] || 0), 0), old = months.find((m) => m.month === P.month);
       pv.innerHTML = `<div class="ns-pv"><b>${P.month}</b> (${esc(P.period)}) · 대리점 ${A.length}곳 · 가맹점 상세 ${nW(P.detail.length)}건
@@ -4524,7 +4537,7 @@ async function viewFaq(main) {
         </button>
         <div class="faq-a">${st.faqOpen === f.id ? faqAnswerHtml(f, q) : ''}</div>
       </div>`).join('')
-      : `<div class="faq-empty">${all.length ? '찾는 질문이 없습니다. 다른 단어로 검색하거나 1:1 문의를 남겨 주세요.' : (isAdmin() ? '아직 FAQ가 없습니다. ＋ FAQ 추가로 첫 질문을 등록하세요.' : '아직 등록된 FAQ가 없습니다.')}</div>`}</div>
+      : `<div class="faq-empty">${all.length ? '찾는 질문이 없습니다. 다른 단어로 검색하거나 1:1 문의를 남겨 주세요.' : (isSuper() ? '아직 FAQ가 없습니다. ＋ FAQ 추가로 첫 질문을 등록하세요.' : '아직 등록된 FAQ가 없습니다.')}</div>`}</div>
 
     ${!isAdmin() ? `<div class="faq-cta"><div><b>원하는 답을 찾지 못하셨나요?</b><span>담당자가 직접 확인하고 답변드립니다.</span></div>
       <button class="btn primary" id="ask">1:1 문의하기</button></div>` : ''}`;
@@ -4809,7 +4822,7 @@ let pdfLibs = null;
 async function pdfKit() {
   if (!pdfLibs) {
     const [pl, fk, pf, df, font] = await Promise.all([import('./vendor/pdf-lib.js'), import('./vendor/fontkit.js'),
-      import('./pdffill.js?v=9e24d06'), import('./docfill.js?v=9e24d06'), fetch('fonts/kr.ttf').then((r) => r.arrayBuffer())]);
+      import('./pdffill.js?v=a5ff3df'), import('./docfill.js?v=a5ff3df'), fetch('fonts/kr.ttf').then((r) => r.arrayBuffer())]);
     pdfLibs = { lib: { PDFDocument: pl.PDFDocument, rgb: pl.rgb, fontkit: fk.default }, ...pf, docData: df.docData, font };
   }
   return pdfLibs;
@@ -4961,7 +4974,7 @@ function guideThenDownload(info, app, which) {
   const root = document.querySelector('#ag');
   (async () => {
     try {
-      const [S, bytes, V] = await Promise.all([guideSlides(info, app), buildPdfBytes('all', info, app), import('./viewer.js?v=9e24d06')]);
+      const [S, bytes, V] = await Promise.all([guideSlides(info, app), buildPdfBytes('all', info, app), import('./viewer.js?v=a5ff3df')]);
       const doc = await V.loadPdfBytes(bytes);
       const seal = info.corp_type === '법인' ? '법인인감' : '대표자 인감';
       root.innerHTML = `<div class="ag-key"><span><b>${seal}</b> 인감증명서와 같은 도장</span><span><b>계인</b> 2부 첫 장을 맞댄 경계에 반씩</span><span><b>간인</b> 쪽과 쪽 경계에 반씩</span></div>
@@ -5366,6 +5379,12 @@ async function viewOnboard(main) {
 }
 
 // ---------- 본사: 개설 신청 검토 ----------
+// 신청자 정보. 본사 담당자는 계정표를 직접 읽을 수 없어 함수(v57)로 받음: 자기 담당은 연락처까지, 다른 신청은 영업담당자 이름만
+async function obPeople() {
+  const cols = 'id,email,contact_name,phone,requested_name,sales_rep,sales_manager_id,created_at,last_seen_at,role';
+  const r = isSuper() ? { error: true } : await sb.rpc('onboard_people');
+  return r.error ? sb.from('profiles').select(cols).eq('role', 'prospect') : r;
+}
 async function viewOnboardAdmin(main) {
   if (st.obId) return viewOnboardDetail(main);
   // 신청서 + 서류 진행 상태 + 아직 시작 안 한 신규 대리점 가입자를 한꺼번에
@@ -5374,7 +5393,7 @@ async function viewOnboardAdmin(main) {
     sb.from('onboard_doc_types').select('*').eq('active', true).order('sort'),
     sb.from('onboard_docs').select('app_id,doc_key,status,data,updated_at'),
     sb.from('onboard_files').select('app_id,doc_key,created_at'),
-    sb.from('profiles').select('id,email,contact_name,phone,requested_name,sales_rep,sales_manager_id,created_at,last_seen_at').eq('role', 'prospect'),
+    obPeople(),
   ]);
   for (const r of [A, T, D]) if (r.error) throw r.error;
   const apps = A.data, types = T.data, docsAll = D.data || [], filesAll = F.data || [];
@@ -5388,7 +5407,7 @@ async function viewOnboardAdmin(main) {
     const last = [a.updated_at, ...docs.map((d) => d.updated_at), ...files.map((f) => f.created_at)].filter(Boolean).sort().pop();
     return [a.id, { done, total: sts.length, left: sts.filter((x) => !x.done).map((x) => x.t.title || x.t.key), last }];
   }));
-  const notStarted = (P.data || []).filter((p) => !apps.some((a) => a.user_id === p.id)).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+  const notStarted = (P.data || []).filter((p) => p.role === 'prospect' && !apps.some((a) => a.user_id === p.id)).sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
   const f = st.obFilter || 'active';
   const groups = { active: ['submitted', 'revise', 'approved', 'draft'], submitted: ['submitted'], revise: ['revise'], approved: ['approved'], draft: ['draft'], issued: ['issued'] };
   const list = f === 'none' ? [] : apps.filter((a) => groups[f].includes(a.status)).sort((a, b) => (a.status === 'submitted' ? 0 : 1) - (b.status === 'submitted' ? 0 : 1));
@@ -5438,7 +5457,9 @@ async function viewOnboardDetail(main) {
   if (error) throw error;
   if (!app) { st.obId = null; return render(); }
   const { types, docs, files } = await loadOnboard(app.id);
-  obRep = ((await sb.from('profiles').select('sales_rep').eq('id', app.user_id).maybeSingle()).data?.sales_rep || '').trim();
+  const person = isSuper() ? (await sb.from('profiles').select('email,contact_name,sales_rep').eq('id', app.user_id).maybeSingle()).data
+    : ((await obPeople()).data || []).find((x) => x.id === app.user_id);
+  obRep = (person?.sales_rep || '').trim();
   if (st.obEdit === 'apply' && app.status !== 'issued') return viewInfoEdit(main, app, docs.find((x) => x.doc_key === 'apply'));
   const info = docs.find((x) => x.doc_key === 'apply')?.data || {};
   const states = types.map((t) => ({ t, ...docState(t, docs, files, info) }));
@@ -5518,8 +5539,7 @@ async function viewOnboardDetail(main) {
   });
   const rv = main.querySelector('#revise');
   if (rv) rv.onclick = async () => {
-    const { data: acc } = await sb.from('profiles').select('email,contact_name').eq('id', app.user_id).maybeSingle();
-    const to = acc?.email || app.email || '';
+    const acc = person, to = acc?.email || app.email || '';
     modal('대리점에 보완 요청', `<p class="hint">대리점이 다시 서류를 고쳐 제출할 수 있게 됩니다. 서류별 보완 사유도 함께 표시됩니다.</p>
     <label class="field"><span>전체 안내 <small>(선택)</small></span><textarea name="note" rows="3">${esc(app.hq_note || '')}</textarea></label>
     ${to ? `<label class="ob-mailchk"><input type="checkbox" name="mail" checked> 가입 메일 <b>${esc(to)}</b>로 보완 요청 메일 보내기 <small class="muted">(메일 프로그램에 내용이 채워져 열립니다)</small></label>` : '<p class="hint">가입 메일 주소가 없어 메일은 보낼 수 없습니다.</p>'}`,
@@ -5676,7 +5696,7 @@ function ctFindSignSpots(pages, agName) {
 
 // PDF 쪽들을 그리고(날인 위치 표시) 클릭 처리
 async function ctRenderPages(box, bytes, marks, { onPageClick, onMarkClick, sealUrl } = {}) {
-  const V = await import('./viewer.js?v=9e24d06');
+  const V = await import('./viewer.js?v=a5ff3df');
   const doc = await V.loadPdfBytes(bytes.slice());
   box.innerHTML = '';
   const width = Math.min(760, box.clientWidth || 760);
@@ -5818,7 +5838,7 @@ async function ctEditView(main) {
   };
   const findSign = async (auto) => {
     if (!bytes) return toast('계약서 PDF를 먼저 선택하세요.', true);
-    const V = await import('./viewer.js?v=9e24d06');
+    const V = await import('./viewer.js?v=a5ff3df');
     const code = c?.agency_code || f.querySelector('[name=agency_code]')?.value;
     const r = ctFindSignSpots(await V.pdfTextItems(await V.loadPdfBytes(bytes.slice())), code ? agencyName(code) : '');
     if (!r.mine.length) return toast(auto ? '서명란 “(인)”을 자동으로 찾지 못했습니다. 문서에서 도장 자리를 직접 눌러 주세요.' : '서명란 “(인)”을 찾지 못했습니다. 문서에서 직접 눌러 지정해 주세요.', true);
@@ -5849,6 +5869,8 @@ async function ctEditView(main) {
     if (send) { // 메뉴 권한에서 전자계약을 꺼 둔 대리점이면 보내도 볼 수 없음
       const { data: mo } = await sb.from('agency_menus').select('hidden').eq('agency_code', code).maybeSingle();
       if ((mo?.hidden || []).includes('contracts')) throw new Error(`${code} ${agencyName(code)}은(는) 메뉴 권한에서 전자계약이 꺼져 있어 대리점이 볼 수 없습니다. [메뉴 권한]에서 켠 뒤 보내 주세요.`);
+      const { count, error: oe } = await sb.from('profiles').select('id', { count: 'exact', head: true }).eq('agency_code', code).eq('role', 'agency').eq('status', 'approved').eq('agency_role', 'owner');
+      if (!oe && !count && !confirm(`${code} ${agencyName(code)}에는 승인된 대표자가 없습니다.\n전자계약은 대표자만 보고 날인할 수 있습니다. 그래도 보낼까요?`)) throw new Error('보내지 않았습니다. [가입 승인]에서 대표자를 먼저 승인해 주세요.');
     }
     const row = { title: v.title.trim(), kind: v.kind, memo: v.memo.trim() || null, marks: [...marks, ...autoMarks()] };
     if (newFile) {
@@ -6502,17 +6524,20 @@ async function viewOrdersAdmin(main) {
   const tabs = `<div class="bar"><h2>장비 주문</h2><span class="muted small">주문 기간 ${esc(ordPeriod(set))}</span></div>
     <div class="seg ord-seg">${[['orders', `주문 ${all.length}`], ['products', `상품·가격 ${prods.length}`], ['settings', '기간·안내']].map(([k, l]) => `<button type="button" class="${sec === k ? 'on' : ''}" data-oa="${k}">${l}</button>`).join('')}</div>`;
   const bindTabs = () => main.querySelectorAll('[data-oa]').forEach((b) => b.onclick = () => { st.oaSec = b.dataset.oa; render(); });
+  // 기간·상품·가격 저장은 총관리자만 가능(DB 규칙) → 본사 담당자는 보기 전용
+  const ro = !isSuper(), roNote = ro ? '<p class="hint">총관리자만 바꿀 수 있습니다. 바꿀 내용이 있으면 총관리자에게 요청하세요.</p>' : '';
+  const lock = () => ro && main.querySelectorAll('#oaSet :is(input,textarea),.ord-ptbl :is(input,select)').forEach((x) => { x.disabled = true; });
 
   if (sec === 'settings') {
-    main.innerHTML = tabs + `<form class="card ord-form" id="oaSet">
+    main.innerHTML = tabs + roNote + `<form class="card ord-form" id="oaSet">
       <label class="field"><span>메뉴 제목</span><input name="title" value="${esc(set.title || '장비 주문')}" maxlength="30"></label>
       <div class="row2"><label class="field"><span>주문 시작</span><input type="datetime-local" name="open_from" value="${dtl(set.open_from)}"></label>
         <label class="field"><span>주문 종료 <small>(비우면 계속)</small></span><input type="datetime-local" name="open_to" value="${dtl(set.open_to)}"></label></div>
       <label class="field"><span>결제 안내 <small>(입금 계좌 등 · 결제 단계에 표시)</small></span><textarea name="pay_notice" rows="4">${esc(set.pay_notice || '')}</textarea></label>
       <label class="field"><span>배송 안내 <small>(출고 시간 등 · 배송지 단계에 표시)</small></span><textarea name="ship_notice" rows="3">${esc(set.ship_notice || '')}</textarea></label>
       <p class="muted small">주문 기간에만 대리점 메뉴에 '${esc(set.title || '장비 주문')}'이 보입니다. 기간이 지나도 대리점은 내 주문 내역을 볼 수 있습니다.</p>
-      <button class="btn primary">저장</button></form>`;
-    bindTabs();
+      ${ro ? '' : '<button class="btn primary">저장</button>'}</form>`;
+    bindTabs(); lock();
     main.querySelector('#oaSet').onsubmit = async (e) => {
       e.preventDefault(); const v = form(e.target);
       const toIso = (x) => (x ? new Date(x).toISOString() : null);
@@ -6529,15 +6554,15 @@ async function viewOrdersAdmin(main) {
       <td><select name="vat_included"><option value="1" ${p.vat_included !== false ? 'selected' : ''}>포함</option><option value="0" ${p.vat_included === false ? 'selected' : ''}>별도</option></select></td>
       <td><input name="max_qty" inputmode="numeric" value="${p.max_qty ?? 999}" class="num"></td><td><input name="sort" inputmode="numeric" value="${p.sort ?? 0}" class="num"></td>
       <td><label class="sw"><input type="checkbox" name="active" ${p.active !== false ? 'checked' : ''}> 판매</label></td>
-      <td><button type="button" class="btn small primary" data-psave>저장</button></td></tr>`;
+      <td>${ro ? '' : '<button type="button" class="btn small primary" data-psave>저장</button>'}</td></tr>`;
     const master = await fetch('order-master.json').then((r) => r.json()).catch(() => []);
     const names = [...new Set(master.map((m) => m[0]))];
-    main.innerHTML = tabs + `<datalist id="omNames">${names.map((n) => `<option value="${esc(n)}">`).join('')}</datalist><datalist id="omOpts"></datalist>
-      <p class="muted small">기종명·옵션은 출고요청 양식(상품정보)과 <b>똑같이</b> 적어야 양식 엑셀이 맞게 나옵니다. 칸을 누르면 목록에서 고를 수 있습니다.</p>
+    main.innerHTML = tabs + roNote + `<datalist id="omNames">${names.map((n) => `<option value="${esc(n)}">`).join('')}</datalist><datalist id="omOpts"></datalist>
+      ${ro ? '' : '<p class="muted small">기종명·옵션은 출고요청 양식(상품정보)과 <b>똑같이</b> 적어야 양식 엑셀이 맞게 나옵니다. 칸을 누르면 목록에서 고를 수 있습니다.</p>'}
       <section class="card"><div class="tbl-scroll"><table class="tbl ord-ptbl"><thead><tr><th>분류</th><th>상품명</th><th>옵션상세명</th><th class="num">단가</th><th>부가세</th><th class="num">최대 수량</th><th class="num">순서</th><th>판매</th><th></th></tr></thead>
-      <tbody>${prods.map(row).join('')}${row({})}</tbody></table></div>
-      <p class="muted small">맨 아래 빈 줄에 입력하고 [저장]하면 상품이 추가됩니다. 판매를 끄면 대리점 화면에서 사라집니다(지난 주문은 그대로).</p></section>`;
-    bindTabs();
+      <tbody>${prods.map(row).join('')}${ro ? '' : row({})}</tbody></table></div>
+      ${ro ? '' : '<p class="muted small">맨 아래 빈 줄에 입력하고 [저장]하면 상품이 추가됩니다. 판매를 끄면 대리점 화면에서 사라집니다(지난 주문은 그대로).</p>'}</section>`;
+    bindTabs(); lock();
     main.querySelectorAll('[data-psave]').forEach((b) => b.onclick = async () => {
       const tr = b.closest('tr'), g = (n) => tr.querySelector(`[name=${n}]`);
       const v = { category: g('category').value.trim(), name: g('name').value.trim(), spec: g('spec').value.trim(), price: Number(g('price').value.replace(/\D/g, '')),
