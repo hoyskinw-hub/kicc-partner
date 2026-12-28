@@ -1,22 +1,139 @@
 // 출력용 PDF 양식(templates/*.pdf) 위에 입력값을 그려 완성 PDF를 만든다. 워드 없이 브라우저에서 바로 처리.
 // lib: { PDFDocument, rgb, fontkit } / layout: make_pdf_templates.py 가 만든 위치표(JSON)
 
-function fitText(font, text, size, maxW, min = 5.5) {
-  let s = size;
-  while (s > min && font.widthOfTextAtSize(text, s) > maxW) s -= 0.25;
-  return s;
+import { pushGraphicsState, popGraphicsState, concatTransformationMatrix } from './vendor/pdf-lib.js';
+
+const MIN_SIZE = 8.5;
+const PLAN_ROWS = 7, EXTRA_ROWS = 43;
+const names = {
+  agency: '상호', rep: '대표자', addr: '사업장 주소', addr_full: '사업장 주소', addr1: '사업장 주소', addr2: '사업장 주소',
+  plan_text: '사업 계획', cv_addr: '대표자 주소', cv_name: '대표자 성명', g_addr: '연대보증인 주소', g_name: '연대보증인 성명',
+  biz_item: '종목', biz_type: '업태', email: '이메일', homepage: '홈페이지', holder: '예금주', account: '계좌번호',
+  bank: '은행명', branch: '지점명', col_note: '기타 담보', name: '서약자 성명', mgr_dept: '담당 부서', mgr_name: '담당자',
+  emp_cnt: '종업원 수', org_sales: '영업 인원', org_support: '지원 인원', org_dev: '개발 인원', org_ext: '외부영업 인원',
+  col_amt: '담보 금액', col_date: '설정 예정일', open_date: '개업연월일',
+  tel: '대표전화', mobile: '휴대폰', fax: '팩스', mgr_tel: '담당자 전화', bizno: '사업자등록번호', zip: '우편번호',
+};
+function fieldError(f, why) {
+  const group = { s: '솔루션', v: 'VAN 실적', p: 'KICC 계획', c: '주요 경력' };
+  const row = f.k.match(/^([svpc])(\d+)_/);
+  const label = names[f.k] || (row ? group[row[1]] + ' ' + row[2] + '행' : f.k);
+  const err = new Error(`‘${label}’ ${why}`);
+  err.pdfField = f.k;
+  throw err;
 }
-function wrap(font, text, size, maxW) {
-  const out = [];
-  for (const para of String(text).split('\n')) {
-    let line = '';
-    for (const ch of para) {
-      if (font.widthOfTextAtSize(line + ch, size) > maxW && line) { out.push(line); line = ch.trim() ? ch : ''; }
-      else line += ch;
+
+// 줄의 실제 폭으로 나눈다. 공백이 없을 때만 단어 중간에서 나눈다.
+function wrap(font, text, size, width) {
+  const lines = [];
+  const widths = new Map();
+  const measure = ch => {
+    if (!widths.has(ch)) widths.set(ch, font.widthOfTextAtSize(ch, size));
+    return widths.get(ch);
+  };
+  for (const paragraph of text.split('\n')) {
+    let line = '', used = 0;
+    for (const ch of paragraph) {
+      if (line && used + measure(ch) > width) {
+        const at = line.lastIndexOf(' ');
+        const split = at > 0 && ch !== ' ';
+        lines.push((split ? line.slice(0, at) : line).trimEnd());
+        line = split ? line.slice(at + 1) : '';
+        used = font.widthOfTextAtSize(line, size);
+      }
+      if (line || ch !== ' ') { line += ch; used += measure(ch); }
     }
-    out.push(line);
+    lines.push(line.trimEnd());
   }
-  return out;
+  return lines;
+}
+
+function place(font, f, text) {
+  const width = f.w || 100;
+  const base = f.s;
+  const natural = font.widthOfTextAtSize(text, base);
+  // 날짜는 원본 년·월·일과 같은 크기, 같은 기준선에 맞춘다.
+  const date = ['dy', 'dm', 'dd'].includes(f.k) && f.a === 'g';
+  const available = date ? width - 2 : width;
+  const size = Math.max(MIN_SIZE, Math.min(base, Math.floor(base * available / natural * 4) / 4));
+  const tw = font.widthOfTextAtSize(text, size);
+  const scale = Math.min(1, available / tw);
+  if (scale < 0.67) fieldError(f, '내용이 인쇄 칸보다 깁니다. 등록 정보가 정확한지 확인하고, 정식 명칭이 맞으면 본사에 문의해 주세요.');
+  let x = f.x;
+  if (date) x += available - tw * scale;
+  else if (f.a === 'g') x += (width - tw * scale) / 2;
+  else if (f.a === 'c') x -= tw * scale / 2;
+  else if (f.a === 'r') x -= tw * scale;
+  return { text, size, x, y: f.solo ? f.y - size * 0.36 : f.y, scale };
+}
+
+function draw(pg, font, { text, size, x, y, scale = 1 }) {
+  if (!text) return;
+  if (scale < 1) pg.pushOperators(pushGraphicsState(), concatTransformationMatrix(scale, 0, 0, 1, x, y));
+  pg.drawText(text, { font, size, x: scale < 1 ? 0 : x, y: scale < 1 ? 0 : y });
+  if (scale < 1) pg.pushOperators(popGraphicsState());
+}
+
+function prepare(font, layout, data, opt) {
+  const supported = new Set(font.getCharacterSet());
+  const extra = [];
+  const pages = pagePlan(layout, data, opt).map(page => {
+    const items = [];
+    for (const f of layout.fields) {
+      if (f.p !== page.src) continue;
+      let v = page.vals[f.k] ?? data[f.k];
+      if (f.k === 'addr1' && data.addr) v = String(data.addr).replace(/[\r\n]+/g, ' ');
+      if (f.k === 'addr2' && data.addr) continue;
+      if (v == null || (f.box && v !== '■')) continue;
+      const text = String(v).normalize('NFC').replace(/\r\n?/g, '\n').replace(/\t/g, ' ').trim();
+      if (!text) continue;
+      for (const ch of text) {
+        if (ch !== '\n' && !supported.has(ch.codePointAt(0))) fieldError(f, '항목에 인쇄할 수 없는 문자가 있습니다. 특수문자나 이모지를 확인해 주세요.');
+      }
+      if (f.box) items.push({ ...f, text, size: f.s });
+      else if (f.k === 'plan_text') {
+        const lines = wrap(font, text, f.s, f.w);
+        if (lines.length > PLAN_ROWS) {
+          const full = wrap(font, text, 10.5, 495);
+          for (let i = 0; i < full.length; i += EXTRA_ROWS) extra.push(full.slice(i, i + EXTRA_ROWS));
+          items.push({ text: `사업 계획 전문은 별지 ${extra.length}쪽을 참조해 주세요.`, x: f.x, y: f.y - 10, size: f.s });
+        } else lines.forEach((t, i) => items.push({ text: t, x: f.x, y: f.y - 10 - i * 12.5, size: f.s }));
+      } else if (f.k === 'addr1' && data.addr) {
+        const second = layout.fields.find(a => a.p === f.p && a.k === 'addr2');
+        const lines = wrap(font, text, f.s, f.w);
+        items.push(place(font, f, lines[0]));
+        if (lines.length > 1) items.push(place(font, second, text.slice(lines[0].length).trim()));
+      } else {
+        const flat = text.replace(/\n/g, ' ');
+        // 신청서 사업자 표 26pt 높이와 사용인감계 주소 두 줄만 여유가 확인된 칸이다.
+        const room = (f.k === 'agency' || f.k === 'addr_full') && f.h >= 14 && f.solo && f.p === 0 && f.s === 9.5;
+        const seal = page.doc === 'f_seal' && f.k === 'addr';
+        if ((room || seal) && font.widthOfTextAtSize(flat, MIN_SIZE) > f.w) {
+          const lines = wrap(font, flat, room ? 9 : 8.5, f.w);
+          if (lines.length === 2 || seal) {
+            if (seal) lines.splice(1, lines.length, flat.slice(lines[0].length).trim());
+            lines.forEach((line, i) => items.push(place(font, { ...f, s: room ? 9 : 8.5, y: f.y + (room ? 5.4 - i * 10.8 : -i * 15) }, line)));
+            continue;
+          }
+        }
+        // 서약서·승락서와 본문 작성 연도 좌표는 칸 중심이 아니라 원문 기준선이다.
+        const baseline = ['f_secp', 'f_guar'].includes(page.doc) || f.k === 'dy';
+        items.push(place(font, baseline ? { ...f, solo: false } : f, flat));
+      }
+    }
+    return { ...page, items };
+  });
+  return { pages, extra };
+}
+
+export async function checkPrint({ PDFDocument, fontkit }, fontBytes, layouts, data) {
+  const doc = await PDFDocument.create();
+  doc.registerFontkit(fontkit);
+  const font = await doc.embedFont(fontBytes);
+  return layouts.map(layout => {
+    const { pages, extra } = prepare(font, layout, data, {});
+    return pages.length + extra.length;
+  });
 }
 
 // 인쇄용 묶음: 계약서는 부수만큼 이어서 넣고(보관용 표시), 나머지는 1부. 인쇄는 항상 1부·단면.
@@ -49,47 +166,26 @@ export async function buildPdf(lib, tplBytes, layout, fontBytes, data, title = '
   const out = await PDFDocument.create();
   out.registerFontkit(fontkit);
   const font = await out.embedFont(fontBytes, { subset: false })   // 부분 내장은 한글이 빠지는 문제가 있어 전체 내장;
-  const black = rgb(0, 0, 0);
-  const byPage = {};
-  for (const f of layout.fields) (byPage[f.p] ||= []).push(f);
-  const plan = pagePlan(layout, data, opt);
+  const { pages: plan, extra } = prepare(font, layout, data, opt);
   const pages = await out.copyPages(tpl, plan.map((x) => x.src));   // 한 번에 복사해야 글꼴·이미지가 중복되지 않음
   for (let i = 0; i < plan.length; i++) {
-    const { src, vals, label } = plan[i], pg = pages[i];
+    const { items, label } = plan[i], pg = pages[i];
     out.addPage(pg);
     if (label) {   // 계약서 보관용 표시 (오른쪽 위 여백)
       const { width, height } = pg.getSize(), sz = 8.5, tw = font.widthOfTextAtSize(label, sz);
       pg.drawRectangle({ x: width - tw - 34, y: height - 30, width: tw + 12, height: 15, borderColor: rgb(0.35, 0.35, 0.35), borderWidth: 0.6 });
       pg.drawText(label, { x: width - tw - 28, y: height - 25.5, size: sz, font, color: rgb(0.2, 0.2, 0.2) });
     }
-    for (const f of byPage[src] || []) {
-      const v = vals[f.k] ?? data[f.k];
-      if (v == null || v === '') continue;
-      if (f.box) { if (v === '■') pg.drawText('■', { x: f.x, y: f.y, size: f.s, font, color: black }); continue; }
-      const text = String(v).replace(/\r/g, '');
-      const base = Math.min(f.s, 13);
-      const maxW = Math.max(f.w || 100, 10);
-      const fits = (sz) => font.widthOfTextAtSize(text, sz) <= maxW;
-      // 여러 줄: 줄바꿈이 있는 값, 또는 칸에 값만 있고 한 줄에 넣으면 글자가 너무 작아지는 경우
-      const hh = f.h || base * 3;   // 아래 선이 없으면 두 줄까지
-      const canWrap = f.solo && hh > base * 2.3;
-      if (canWrap && (text.includes('\n') || !fits(base * 0.78))) {
-        const sz = text.includes('\n') ? base : base * 0.88, lh = sz * 1.3;
-        const maxLines = Math.max(1, Math.floor((hh - 2) / lh));
-        const lines = wrap(font, text, sz, maxW).slice(0, maxLines);
-        const y0 = text.includes('\n') || lines.length > 2 ? f.y - sz * 0.9 : f.y + (lines.length - 1) * lh / 2 - sz * 0.36;
-        lines.forEach((ln, i) => pg.drawText(ln, { x: f.x, y: y0 - i * lh, size: sz, font, color: black }));
-        continue;
-      }
-      const s = fitText(font, text.replace(/\n/g, ' '), base, maxW);
-      const tw = font.widthOfTextAtSize(text, s);
-      let x = f.x;
-      if (f.a === 'g') x = f.x + Math.max(0, (maxW - tw) / 2);
-      else if (f.a === 'c') x = f.x - tw / 2;
-      else if (f.a === 'r') x = f.x - tw;
-      pg.drawText(text, { x, y: f.solo ? f.y - s * 0.36 : f.y, size: s, font, color: black });
-    }
+    for (const item of items) draw(pg, font, item);
   }
+  extra.forEach((lines, i) => {
+    const pg = out.addPage([595.28, 841.89]);
+    draw(pg, font, { text: '대리점 개설 신청서  /  사업 계획', size: 16, x: 50, y: 776 });
+    draw(pg, font, { text: `별지  ${i + 1} / ${extra.length}`, size: 10, x: 468, y: 778 });
+    draw(pg, font, place(font, { x: 50, y: 747, w: 495, s: 10, k: 'agency' }, String(data.agency || '').normalize('NFC')));
+    pg.drawLine({ start: { x: 50, y: 734 }, end: { x: 545, y: 734 }, thickness: 0.8 });
+    lines.forEach((text, j) => draw(pg, font, { text, size: 10.5, x: 50, y: 710 - 15 * j }));
+  });
   out.setTitle(title); out.setProducer('KICC 파트너센터'); out.setCreator('KICC 채널영업2팀');
   return out.save();
 }
