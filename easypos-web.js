@@ -181,7 +181,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     welcome.hidden = many;
     batch.hidden = !many;
     if (many) {
-      const {openBatch} = await import('./easypos-batch.js?v=9e24d06');
+      const {openBatch} = await import('./easypos-batch.js?v=a5ff3df');
       if (many && root.isConnected) openBatch(batch, {sb, user, esc, liveSearch, photo, request, signIn, tell});
     } else batch.replaceChildren();
   }
