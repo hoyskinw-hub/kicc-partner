@@ -546,6 +546,18 @@ mark { background: #fff1a8; color: inherit; border-radius: 3px; padding: 0 1px; 
 .sg-print { margin-top: 8px; text-align: right; }
 
 /* 애니메이션 날인 가이드 */
+
+/* 개설 신청 인쇄 미리보기 */
+.pdf-nav {display:flex; align-items:center; gap:8px; margin-bottom:10px}
+.pdf-nav select {flex:1; min-width:0; padding:8px}
+.pdf-paper {max-height:58vh; overflow:auto; margin-top:8px; background:#edf1f6}
+.pdf-paper canvas {display:block; max-width:100%; height:auto!important; margin:auto}
+@media (max-width:600px) {
+  .bar:has(#printPreview) {flex-wrap:wrap; gap:6px}
+  .pdf-nav .btn {padding:8px; white-space:nowrap}
+}
+.pdf-paper.zoomed canvas {max-width:none; min-width:150%}
+
 .ag-load { padding: 60px 0; text-align: center; color: var(--muted); }
 .ag-key { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 13px; color: #4e5968; margin-bottom: 12px; }
 .ag-key b { color: #b3261e; margin-right: 4px; }

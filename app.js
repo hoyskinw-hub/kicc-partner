@@ -1,7 +1,7 @@
 import { createClient } from './vendor/supabase.js';   // 외부 CDN 대신 사이트에 둔 사본 (보안: 공급망)
 import { marked } from './vendor/marked.js';
 import DOMPurify from './vendor/purify.js';
-import { renderWorkbook, renderPdfThumb, loadPdfBytes, pdfTextItems } from './viewer.js?v=a5ff3df';
+import { renderWorkbook, renderPdfThumb, loadPdfBytes, pdfTextItems } from './viewer.js?v=d86d44e';
 
 const cfg = window.PORTAL_CONFIG || {};
 
@@ -771,7 +771,7 @@ async function render() {
     if (st.tab === 'order') return isAdmin() ? viewHome(main, { pendingCnt }) : await viewOrder(main);
     if (st.tab === 'orders') return isAdmin() ? await viewOrdersAdmin(main) : viewHome(main, { pendingCnt });
     if (st.tab === 'easypos' && isSuper() && me.status === 'approved') {
-      const { showProducts } = await import('./easypos.js?v=a5ff3df');
+      const { showProducts } = await import('./easypos.js?v=d86d44e');
       if (!main.isConnected || !isSuper() || st.tab !== 'easypos') return;
       return showProducts(main, { sb, esc, liveSearch, user: me.id });
     }
@@ -3454,7 +3454,7 @@ async function naverAdminView(el) {
   const takeDed = async (file) => {
     const pv = el.querySelector('#nsPrev'); pv.innerHTML = '<p class="muted">지급차감 엑셀 읽는 중… (20MB 파일은 30초 정도 걸립니다)</p>';
     try {
-      const [X, { parseNaverDed, saveNaverDed, dedCutoff, splitNaverDed, uploadDedSplit }] = await Promise.all([loadXLSX(), import('./naver-ded.js?v=a5ff3df')]);
+      const [X, { parseNaverDed, saveNaverDed, dedCutoff, splitNaverDed, uploadDedSplit }] = await Promise.all([loadXLSX(), import('./naver-ded.js?v=d86d44e')]);
       const buf = await file.arrayBuffer();
       const P = parseNaverDed(X, buf, dedCutoff(file.name, todayStr()));   // 파일 이름 날짜(…_20261224_…)까지는 확정으로 봄
       const has = new Set(months.map((m) => m.month)), dF = (d) => d.slice(2).replace(/-/g, '.');
@@ -3487,7 +3487,7 @@ async function naverAdminView(el) {
   const take = async (file) => {
     const pv = el.querySelector('#nsPrev'); pv.innerHTML = '<p class="muted">엑셀 읽는 중… (큰 파일은 10초 정도 걸립니다)</p>';
     try {
-      const [X, { parseNaverSettle }] = await Promise.all([loadXLSX(), import('./naver-settle.js?v=a5ff3df')]);
+      const [X, { parseNaverSettle }] = await Promise.all([loadXLSX(), import('./naver-settle.js?v=d86d44e')]);
       const P = parseNaverSettle(X, await file.arrayBuffer()), A = Object.values(P.agencies);
       const S = (k) => A.reduce((a, x) => a + (x[k] || 0), 0), old = months.find((m) => m.month === P.month);
       pv.innerHTML = `<div class="ns-pv"><b>${P.month}</b> (${esc(P.period)}) · 대리점 ${A.length}곳 · 가맹점 상세 ${nW(P.detail.length)}건
@@ -4719,7 +4719,7 @@ const OB_INFO = [
     rows: { k: 'sols', n: 5, l: '취급 솔루션', cols: [['cat', '구분 (포스·키오스크 등)'], ['name', '솔루션명'], ['mer', '주요 가맹점 · 규모']] },
     rows2: [{ k: 'vans', n: 3, l: '보유 실적 (VAN사별)', cols: [['name', 'VAN 사명'], ['cnt', '실적 건수(건)'], ['amt', '실적 금액(백만원)']] },
             { k: 'plans', n: 3, l: 'KICC 실적 계획', yearLabel: 1, cols: [['cnt', '실적 건수(건)'], ['amt', '실적 금액(백만원)']] }] },
-  { t: '3. 사업 계획', f: [{ k: 'plan_text', l: '참여 동기, 영업 전략, 목표 가맹점 등', type: 'textarea', wide: 1 }] },
+  { t: '3. 사업 계획', hint: '자동 줄바꿈을 포함해 7줄을 넘으면 전문을 별지에 인쇄합니다. 미리보기에서 확인해 주세요.', f: [{ k: 'plan_text', l: '참여 동기, 영업 전략, 목표 가맹점 등', type: 'textarea', wide: 1 }] },
   { t: '4. 대표자 정보 (실제 대표자 기준)', f: [
     { k: 'cv_name', l: '성명' }, { k: 'cv_birth', l: '생년월일', type: 'date' }, { k: 'cv_addr', l: '주소', wide: 1 }],
     rows: { k: 'careers', n: 5, l: '주요 경력 (VAN 경력 위주, 없으면 현재 사업)', cols: [['ym', '기간 (예: 2019.03~2022.02)'], ['t', '경력 사항'], ['n', '비고']] } },
@@ -4822,7 +4822,7 @@ let pdfLibs = null;
 async function pdfKit() {
   if (!pdfLibs) {
     const [pl, fk, pf, df, font] = await Promise.all([import('./vendor/pdf-lib.js'), import('./vendor/fontkit.js'),
-      import('./pdffill.js?v=a5ff3df'), import('./docfill.js?v=a5ff3df'), fetch('fonts/kr.ttf').then((r) => r.arrayBuffer())]);
+      import('./pdffill.js?v=print2'), import('./docfill.js?v=d86d44e'), fetch('fonts/kr.ttf').then((r) => r.arrayBuffer())]);
     pdfLibs = { lib: { PDFDocument: pl.PDFDocument, rgb: pl.rgb, fontkit: fk.default }, ...pf, docData: df.docData, font };
   }
   return pdfLibs;
@@ -4900,9 +4900,10 @@ async function sealGuide(info, app, which = 'all') {
     const K = await pdfKit();
     const data = K.docData(info, { appNo: app.id });
     const fl = await tplFile('forms.json', 'json');
-    const off = which === 'all' ? 2 : 0;
+    const [count] = which === 'forms' ? [0] : await printCounts(info, app);
+    const off = which === 'all' ? count : 0;
     const r = K.docPages(fl, data, off, { bundle: true });
-    pages = { ...r.pages, apply_1: { from: 1, to: 2 }, notice: { from: off + r.count + 1, to: off + r.count + 1 } };
+    pages = { ...r.pages, apply_1: { from: 1, to: count }, notice: { from: off + r.count + 1, to: off + r.count + 1 } };
   } catch (e) { /* 쪽 번호 없이 안내 */ }
   const corp = info.corp_type === '법인';
   const rows = sealSteps(info).filter((x) => which === 'all' || (which === 'apply' ? x.k === 'apply_1' : !['apply_1', 'notice'].includes(x.k)));
@@ -4927,12 +4928,12 @@ function printGuide(html, info) {
   w.document.querySelector('.pr-btn')?.addEventListener('click', () => w.print());   // 인라인 onclick 대신 (보안 정책 CSP)
 }
 // 애니메이션 날인 가이드: 실제로 만들어질 PDF 쪽 위에 도장이 찍히는 모습을 단계별로 보여준다
-async function guideSlides(info, app) {
+async function guideSlides(info, app, which) {
   const K = await pdfKit();
   const data = K.docData(info, { appNo: app.id });
   const fl = await tplFile('forms.json', 'json'), al = await tplFile('apply.json', 'json');
   const plan = K.pagePlan(fl, data, { bundle: true });
-  const nApply = al.pages.length, nForms = plan.length, notice = nApply + nForms + 1;
+  const [nApply] = which === 'forms' ? [0] : await printCounts(info, app), nForms = plan.length, notice = nApply + nForms + 1;
   const { pages } = K.docPages(fl, data, nApply, { bundle: true });
   pages.apply_1 = { from: 1, to: nApply };
   pages.notice = { from: notice, to: notice };
@@ -4947,7 +4948,7 @@ async function guideSlides(info, app) {
   };
   const S = [];
   const cm = pages.c_main;
-  if (cm) {
+  if (cm && which !== 'apply') {
     S.push({ kind: 'gyein', how: true, t: '계인 찍는 방법', p: cm.copies[0].from, p2: (cm.copies[1] || cm.copies[0]).from, sub: `양사 계약서 4종 공통 · 보관용 ${corp ? '3부(대리점 계약서)' : '2부'}의 첫 장 경계에 반씩`,
       s: ['보관용 계약서 첫 장을 <b>옆으로 나란히 맞대어</b> 놓고, <b>두 부의 경계에 도장이 반씩 걸치도록</b> 찍습니다.',
         '위쪽은 본사 자리, <b>아래쪽이 대리점 자리</b>입니다.' + (corp ? ' 3부면 1·2부 경계, 2·3부 경계에 각각 찍습니다.' : ''),
@@ -4957,9 +4958,11 @@ async function guideSlides(info, app) {
         '왼쪽은 본사 자리, <b>오른쪽이 대리점 자리</b>입니다.', '첫 장을 뺀 <b>모든 장</b>(1-2쪽, 2-3쪽 … 마지막 쪽까지)에, 계약서 4종 · 2부 모두 합니다.'] });
   }
   for (const x of sealSteps(info)) {
+    if (which === 'apply' && x.k !== 'apply_1') continue;
+    if (which === 'forms' && ['apply_1', 'notice'].includes(x.k)) continue;
     const pg = pages[x.k]; if (!pg) continue;
     const c0 = pg.copies?.[0];
-    const p = x.k === 'f_secp' ? pg.from : (c0 ? c0.to : pg.to);
+    const p = x.k === 'apply_1' ? 2 : x.k === 'f_secp' ? pg.from : (c0 ? c0.to : pg.to);
     const rg = (a) => (a.from === a.to ? `${a.from}` : `${a.from}~${a.to}`);
     const sub = pg.copies && pg.copies.length > 1 ? `${x.n}부 · ${pg.copies.map((c) => `${rg(c)}쪽(${c.label.replace(' 보관용', '')})`).join(', ')}` : `${x.n}부 · ${rg(pg)}쪽`;
     if (x.k.startsWith('c_') && c0) S.push({ kind: 'contract', t: x.t, p, from: c0.from, to: c0.to, sub, s: x.s, stamps: stampsOf(c0.to) });
@@ -4974,7 +4977,7 @@ function guideThenDownload(info, app, which) {
   const root = document.querySelector('#ag');
   (async () => {
     try {
-      const [S, bytes, V] = await Promise.all([guideSlides(info, app), buildPdfBytes('all', info, app), import('./viewer.js?v=a5ff3df')]);
+      const [S, bytes, V] = await Promise.all([guideSlides(info, app, which), buildPdfBytes(which, info, app), import('./viewer.js?v=d86d44e')]);
       const doc = await V.loadPdfBytes(bytes);
       const seal = info.corp_type === '법인' ? '법인인감' : '대표자 인감';
       root.innerHTML = `<div class="ag-key"><span><b>${seal}</b> 인감증명서와 같은 도장</span><span><b>계인</b> 2부 첫 장을 맞댄 경계에 반씩</span><span><b>간인</b> 쪽과 쪽 경계에 반씩</span></div>
@@ -5081,10 +5084,11 @@ function guideThenDownload(info, app, which) {
       root.querySelector('#agPrev').onclick = () => show(cur - 1);
       root.querySelector('#agNext').onclick = () => show(cur + 1);
       root.querySelectorAll('.ag-list li[data-i]').forEach((li) => li.onclick = () => show(Number(li.dataset.i)));
-      root.querySelector('#agPrint').onclick = async () => printGuide(await sealGuide(info, app, 'all'), info);
+      root.querySelector('#agPrint').onclick = async () => printGuide(await sealGuide(info, app, which), info);
       show(0);
     } catch (e) {
       console.error(e);
+      if (e.pdfField) { root.textContent = e.message; return; }
       root.innerHTML = await sealGuide(info, app, which);   // 미리보기를 못 만들면 글로 된 가이드
     }
   })();
@@ -5165,10 +5169,59 @@ function readInfo(f) {
   }
   return d;
 }
+// 저장하지 않은 입력값도 내려받기와 동일한 PDF로 확인한다. 신청 정보는 서버로 전송하지 않는다.
+async function printCounts(info, app, all = false) {
+  const K = await pdfKit();
+  const layouts = await Promise.all((all ? ['apply', 'forms'] : ['apply']).map(n => tplFile(n + '.json', 'json')));
+  return K.checkPrint(K.lib, K.font, layouts, K.docData(info, { appNo: app.id }));
+}
+
+async function previewInfo(info, app) {
+  const wrap = modal('인쇄 미리보기', `<p class="hint">현재 입력한 내용으로 만든 전체 서류입니다. 닫은 뒤 저장해 주세요.</p>
+    <div class="pdf-nav"><button type="button" class="btn small" data-prev disabled>이전</button>
+    <select aria-label="미리 볼 쪽" disabled></select><button type="button" class="btn small" data-next disabled>다음</button><button type="button" class="btn small" data-zoom>확대</button></div>
+    <div role="status">서류를 만드는 중입니다…</div><div class="pdf-paper"></div>`, async () => {}, '작성으로 돌아가기', true);
+  wrap.querySelector('[data-x]').hidden = true;
+  const paper = wrap.querySelector('.pdf-paper'), status = wrap.querySelector('[role=status]');
+  const select = wrap.querySelector('select'), prev = wrap.querySelector('[data-prev]'), next = wrap.querySelector('[data-next]');
+  const zoom = wrap.querySelector('[data-zoom]');
+  zoom.onclick = () => { zoom.textContent = paper.classList.toggle('zoomed') ? '맞춤' : '확대'; };
+  let doc;
+  const observer = new MutationObserver(() => {
+    if (!wrap.isConnected) { observer.disconnect(); doc?.destroy(); }
+  });
+  observer.observe(document.body, { childList: true });
+  try {
+    const [bytes, V, [count]] = await Promise.all([buildPdfBytes('all', info, app), import('./viewer.js?v=d86d44e'), printCounts(info, app)]);
+    if (!wrap.isConnected) return;
+    doc = await V.loadPdfBytes(bytes);
+    if (!wrap.isConnected) return doc.destroy();
+    for (let i = 1; i <= doc.numPages; i++) {
+      const label = i <= 2 ? '신청서' : i <= count ? '사업 계획 별지' : i === doc.numPages ? '고지사항' : '계약·신고 서류';
+      select.add(new Option(`${i} / ${doc.numPages}쪽 · ${label}`, i));
+    }
+    async function show(n) {
+      prev.disabled = next.disabled = select.disabled = true;
+      select.value = String(n);
+      const canvas = document.createElement('canvas');
+      try {
+        await V.renderPdfPage(doc, n, canvas, Math.max(720, paper.clientWidth));
+        paper.replaceChildren(canvas); paper.scrollTo(0, 0);
+        status.textContent = count > 2 ? `사업 계획 전문은 3쪽부터 별지 ${count - 2}쪽에 실립니다. 신청인 날인은 2쪽입니다.` : '';
+      } catch { status.textContent = '이 쪽을 표시할 수 없습니다. 다시 시도해 주세요.'; paper.replaceChildren(); }
+      prev.disabled = n === 1; next.disabled = n === doc.numPages; select.disabled = false;
+    }
+    prev.onclick = () => show(+select.value - 1);
+    next.onclick = () => show(+select.value + 1);
+    select.onchange = () => show(+select.value);
+    await show(1);
+  } catch (err) { status.textContent = err.message || '미리보기를 만들 수 없습니다.'; }
+}
+
 function viewInfoEdit(main, app, doc) {
   const d = { ...(doc?.data || {}) };
   if (!doc) Object.assign(d, { agency: app.company_name || '', email: app.email || '', tel: app.phone || '' });
-  main.innerHTML = `<div class="bar"><button class="btn" id="back">← 개설 신청</button><div class="grow"></div>${isAdmin() ? '<span class="muted small" style="margin-right:8px">본사에서 대신 수정 · 저장하면 확인 완료로 표시</span>' : ''}<button class="btn primary" id="saveTop">저장</button></div>
+  main.innerHTML = `<div class="bar"><button class="btn" id="back">← 개설 신청</button><div class="grow"></div>${isAdmin() ? '<span class="muted small" style="margin-right:8px">본사에서 대신 수정 · 저장하면 확인 완료로 표시</span>' : ''}<button type="button" class="btn small" id="printPreview">인쇄 미리보기</button><button class="btn primary" id="saveTop">저장</button></div>
     <div class="ob-banner info"><b>대리점 개설 신청서</b>와 같은 순서입니다. <b class="req-mark">*</b> 표시만 채우면 제출할 수 있고, 나머지도 채울수록 신청서가 완성됩니다.
       입력한 내용은 계약서·신고서·서약서에도 자동으로 들어갑니다.</div>
     <form id="infoForm" class="ob-info">${OB_INFO.map((s) => `<section class="card ob-sec"><h3>${esc(s.t)}</h3>${s.hint ? `<p class="hint">${esc(s.hint)}</p>` : ''}
@@ -5179,6 +5232,7 @@ function viewInfoEdit(main, app, doc) {
   const f = main.querySelector('#infoForm');
   const back = () => { st.obEdit = null; render(); };
   main.querySelector('#back').onclick = () => { if (confirm('저장하지 않은 내용은 사라집니다. 나갈까요?')) back(); };
+  main.querySelector('#printPreview').onclick = () => previewInfo(readInfo(f), app);
   main.querySelector('#saveTop').onclick = () => f.requestSubmit();
   const guarSec = main.querySelector('#guarRep')?.closest('section');
   const guarCheck = () => {   // 연대보증인 칸은 법인일 때만 보임
@@ -5193,10 +5247,18 @@ function viewInfoEdit(main, app, doc) {
   };
   f.onsubmit = async (e) => {
     e.preventDefault();
+    if (f.inert) return;
     const v = readInfo(f);
+    f.inert = true;
+    main.querySelector('#saveTop').disabled = true;
     if (v.corp_type !== '법인') Object.assign(v, { g_name: '', g_birth: '', g_addr: '', use_seal: false });
     const miss = OB_REQ_F.filter((x) => reqKeys(v).includes(x.k) && !String(v[x.k] ?? '').trim()).map((x) => x.l);
     try {
+      try { await printCounts(v, app, true); }
+      catch (err) {
+        if (isAdmin()) throw err;
+        if (!confirm((err.pdfField ? err.message : '인쇄 상태를 확인하지 못했습니다.') + '\n입력 내용을 먼저 저장할까요? 제출 전에 인쇄 미리보기를 확인해 주세요.')) return;
+      }
       const hqFix = isAdmin() ? { status: 'ok', revise_note: '' } : {};   // 본사가 직접 고치면 확인 완료로
       const r = doc ? await sb.from('onboard_docs').update({ data: v, ...hqFix }).eq('id', doc.id)
                     : await sb.from('onboard_docs').insert({ app_id: app.id, doc_key: 'apply', data: v, ...hqFix });
@@ -5205,6 +5267,11 @@ function viewInfoEdit(main, app, doc) {
       toast(miss.length ? `저장했습니다. 필수 항목 ${miss.length}개가 비어 있습니다: ${miss.slice(0, 4).join(', ')}${miss.length > 4 ? ' 등' : ''}` : '저장했습니다.', !!miss.length);
       back();
     } catch (err) { fail(err); }
+    finally {
+      f.inert = false;
+      const save = main.querySelector('#saveTop');
+      if (save && f.isConnected) save.disabled = false;
+    }
   };
 }
 
@@ -5371,6 +5438,10 @@ async function viewOnboard(main) {
   };
   const sub = main.querySelector('#obSubmit');
   if (sub) sub.onclick = async () => {
+    sub.disabled = true;
+    try { await printCounts(info, app, true); }
+    catch (err) { return fail(err); }
+    finally { sub.disabled = false; }
     if (yes && !confirm('결격사유 확인에 "예" 항목이 있습니다. 그래도 제출할까요?')) return;
     if (!confirm('본사에 제출할까요? 제출 후에는 본사 검토가 끝날 때까지 수정할 수 없습니다.')) return;
     const { error: e } = await sb.from('onboard_apps').update({ status: 'submitted' }).eq('id', app.id);
@@ -5696,7 +5767,7 @@ function ctFindSignSpots(pages, agName) {
 
 // PDF 쪽들을 그리고(날인 위치 표시) 클릭 처리
 async function ctRenderPages(box, bytes, marks, { onPageClick, onMarkClick, sealUrl } = {}) {
-  const V = await import('./viewer.js?v=a5ff3df');
+  const V = await import('./viewer.js?v=d86d44e');
   const doc = await V.loadPdfBytes(bytes.slice());
   box.innerHTML = '';
   const width = Math.min(760, box.clientWidth || 760);
@@ -5838,7 +5909,7 @@ async function ctEditView(main) {
   };
   const findSign = async (auto) => {
     if (!bytes) return toast('계약서 PDF를 먼저 선택하세요.', true);
-    const V = await import('./viewer.js?v=a5ff3df');
+    const V = await import('./viewer.js?v=d86d44e');
     const code = c?.agency_code || f.querySelector('[name=agency_code]')?.value;
     const r = ctFindSignSpots(await V.pdfTextItems(await V.loadPdfBytes(bytes.slice())), code ? agencyName(code) : '');
     if (!r.mine.length) return toast(auto ? '서명란 “(인)”을 자동으로 찾지 못했습니다. 문서에서 도장 자리를 직접 눌러 주세요.' : '서명란 “(인)”을 찾지 못했습니다. 문서에서 직접 눌러 지정해 주세요.', true);
