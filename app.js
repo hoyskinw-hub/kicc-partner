@@ -1,7 +1,9 @@
 import { createClient } from './vendor/supabase.js';   // 외부 CDN 대신 사이트에 둔 사본 (보안: 공급망)
 import { marked } from './vendor/marked.js';
 import DOMPurify from './vendor/purify.js';
-import { renderWorkbook, renderPdfThumb, loadPdfBytes, pdfTextItems } from './viewer.js?v=9a692bf';
+import { renderWorkbook, renderPdfThumb, loadPdfBytes, pdfTextItems } from './viewer.js?v=b4cca45';
+import { startGuide } from './start.js?v=b4cca45';
+import { installGate, installHelp, canInstall } from './install.js?v=b4cca45';
 
 const cfg = window.PORTAL_CONFIG || {};
 
@@ -27,12 +29,14 @@ let agencies = [];        // 관리자: 전체 / 대리점: 자기 것
 let menuOff = new Set();  // 대리점: 본사가 꺼 둔 메뉴 (agency_menus)
 // 본사가 대리점별로 켜고 끌 수 있는 메뉴 (홈은 항상 보임)
 const MENU_DEFS = [['notices', '공지사항'], ['library', '자료실'], ['faq', 'FAQ'], ['board', '1:1 문의'], ['contracts', '전자계약', '대표자만'], ['myagency', '직원 관리', '대표자만']];
+// 대표자가 직원마다 켜고 끄는 메뉴 (staff_menus). 정산·지급과 1:1 문의는 DB에서도 막힌다 (v61)
+const STAFF_MENUS = [['settle', '정산·지급', '월별 정산 자료와 예상 수익'], ['board', '1:1 문의', '본사와 주고받은 글과 첨부파일'], ['notices', '공지사항', '본사 소식'], ['library', '자료실', '업무 안내와 매뉴얼'], ['faq', 'FAQ', '자주 묻는 질문']];
 const menuOn = (k) => isAdmin() || !menuOff.has(k);
 const ST0 = { tab: 'home', agency: null, filter: 'all', postId: null, compose: false,
              q: '', gq: '', obId: null, obEdit: null, obFilter: 'active', faqCat: '전체', faqQ: '', faqOpen: null, noticeId: null, noticeEdit: null, libCat: null, libPage: null, libEdit: null, libQ: '', libProd: null, ctId: null, ctEdit: null, ctFilter: null, isQ: '', isCat: '전체', isType: '', isSt: '', isSort: 'recent', isOpen: null, nvTab: 'feature', nvQ: '', nvCat: '전체', nvOpen: null };
 const st = { ...ST0 };
 // 로그인/로그아웃 때 보던 화면을 모두 지우고 첫 화면(공지사항)부터
-function resetAll() { Object.assign(st, ST0); booted = false; me = null; visitPing = null; libOpen.clear(); window.scrollTo(0, 0); }
+function resetAll() { Object.assign(st, ST0); booted = false; me = null; visitPing = null; guide.reset(); libOpen.clear(); window.scrollTo(0, 0); }
 
 marked.setOptions({ gfm: true, breaks: true });
 function md(src) {
@@ -74,6 +78,13 @@ function toast(msg, err = false) {
   t.textContent = msg; t.className = 'show' + (err ? ' err' : '');
   clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.className = ''), 3200);
 }
+// 첫 사용 안내 (start.js)
+const guide = startGuide({ sb, esc, safeLS, toast, getMe: () => me, getPush: () => pushState, agency: () => agencyName(me.agency_code), invite: () => staffInvite(),
+  enablePush: async () => { await pushEnable(); await pushRefresh(); }, pushReady: () => pushOk() && (!isIOS() || isStandalone()),
+  saveInfo: async (name, phone) => {
+    const { error } = await sb.rpc('update_my_profile', { p_name: name, p_phone: phone }); if (error) throw error;
+    Object.assign(me, { contact_name: name, phone }); if (st.tab === 'home') render();
+  }, openInfo: () => app.querySelector('#myInfo')?.click(), openPush: () => pushPanel() });
 function fail(e) { console.error(e); toast(e?.message || String(e), true); }
 const form = (el) => Object.fromEntries(new FormData(el).entries());
 const KOR_ERR = {
@@ -92,6 +103,8 @@ if (!cfg.SUPABASE_URL || cfg.SUPABASE_URL.includes('YOUR-PROJECT')) {
     if (event === 'PASSWORD_RECOVERY') return renderReset();
     // 탭을 다시 열 때 오는 SIGNED_IN 은 무시 (작성 중인 글이 날아가지 않게)
     if (event === 'SIGNED_IN' && me && session?.user?.id === me.id) return;
+    // 이미 쓰는 중에 계정 정보만 바뀜(첫 사용 안내 저장 등, 다른 탭 포함) → 화면을 다시 그리지 않음
+    if (event === 'USER_UPDATED' && booted && me && session?.user?.id === me.id) return;
     if (event === 'SIGNED_OUT' || event === 'SIGNED_IN') resetAll();
     if (['SIGNED_IN', 'SIGNED_OUT', 'INITIAL_SESSION', 'USER_UPDATED'].includes(event)) setTimeout(boot, 0);
   });
@@ -183,6 +196,7 @@ async function boot() {
   const { data: { session } } = await sb.auth.getSession();
   if (!session) {
     me = null;
+    await installGate(app, true);
     try { await resolveSales(); } catch (e) { renderAuth('login'); return fail(e); }
     return renderAuth(salesName ? 'signup' : 'login');
   }
@@ -197,8 +211,10 @@ async function boot() {
     try { await resolveSales(); } catch (e) { fail(e); }
     return renderReapply();
   }
+  await guide.note(session.user);   // 처음 온 사람인지는 방문 기록이 써지기 전, 지금 값으로 판단
   if (INVITE_LANDING && new URLSearchParams(location.search).get('invite') === '1') return renderWelcome();   // 초대 링크로 처음 들어옴
   if (!isAdmin() && !(await ensurePrivacy(session.user))) return;
+  await installGate(app, false);
   const { data: ag } = await sb.from('agencies').select('*').order('code', { ascending: true });
   agencies = (ag || []).sort((a, b) => Number(a.code) - Number(b.code) || a.code.localeCompare(b.code));
   if (!isAdmin()) st.agency = me.agency_code;
@@ -246,6 +262,7 @@ async function pushRefresh() {
     }
   } catch { pushState = 'off'; }
   const b = document.querySelector('#bell'); if (b) { b.classList.toggle('on', pushState === 'on'); b.title = pushState === 'on' ? '알림 받는 중 (이 기기)' : '이 기기에서 알림 받기'; }
+  guide.refresh();
 }
 const b64u = (s) => { const p = '='.repeat((4 - s.length % 4) % 4), b = atob((s + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(b, (c) => c.charCodeAt(0)); };
 async function pushEnable() {
@@ -601,7 +618,7 @@ async function loadBadges() {
   const key = `${me.id}|${seenN}|${seenL}`;
   if (badgeCache && badgeCache.key === key && Date.now() - badgeCache.at < 20000) return badgeCache.v;
   const z = Promise.resolve({}), agencySide = !isAdmin() && !isProspect() && me.agency_code;
-  const [pend, mm, nn, nl, docs, ob, ct, mo, qs, oo, od, on] = await Promise.all([
+  const [pend, mm, nn, nl, docs, ob, ct, mo, qs, oo, od, on, sm] = await Promise.all([
     isAdmin() ? sb.from('profiles').select('id', { count: 'exact', head: true }).eq('status', 'pending') : z,
     isOwner() ? sb.rpc('my_members') : z,
     sb.from('notices').select('id', { count: 'exact', head: true }).gt('created_at', seenN),
@@ -615,6 +632,7 @@ async function loadBadges() {
     agencySide ? sb.rpc('order_open') : z,
     agencySide ? sb.from('orders').select('id', { count: 'exact', head: true }).eq('agency_code', me.agency_code) : z,
     isAdmin() ? sb.from('orders').select('id', { count: 'exact', head: true }).is('mailed_at', null).neq('status', 'canceled') : z,
+    agencySide && !isOwner() ? sb.from('staff_menus').select('hidden,agency_code').eq('user_id', me.id).maybeSingle() : z,
   ]);
   // 문의 알림: 본사 = 답변이 필요한 문의 수 / 대리점 = 아직 읽지 않은 새 답변 수
   const lastCmt = (p) => (p.comments || []).slice().sort((a, b) => a.created_at.localeCompare(b.created_at)).pop();
@@ -631,7 +649,7 @@ async function loadBadges() {
     newNotice: nn.count || 0, newLib: nl.count || 0,
     newDocs: docs.error ? 0 : docs.count || 0, obPending: ob.count || 0, orderOpen: !oo.error && (oo.data === true || !!od.count), orderNew: on.error ? 0 : on.count || 0, orderReady: isAdmin() && !on.error,
     ctCnt: ct.count || 0, ctReady: (isAdmin() || isOwner()) && !ct.error,
-    menuHidden: agencySide && !mo.error && mo.data ? mo.data.hidden || [] : [],
+    menuHidden: agencySide ? [...(mo.data?.hidden || []), ...(sm.data?.agency_code === me.agency_code ? sm.data.hidden || [] : [])] : [],
     qCnt,
   };
   badgeCache = { key, at: Date.now(), v };
@@ -702,14 +720,16 @@ async function render() {
   app.querySelector('#logout').onclick = logout;
   app.querySelectorAll('[data-sites]').forEach((b) => b.onclick = sitesPanel);
   const bell = app.querySelector('#bell'); if (bell) { bell.onclick = pushPanel; bell.classList.toggle('on', pushState === 'on'); }
-  app.querySelector('#myInfo').onclick = () => modal('내 정보', `<p class="hint">화면 인사말과 문의·계약 기록에 표시되는 이름입니다.</p>
-    <label class="field"><span>${isAdmin() ? '이름' : me.agency_role === 'owner' ? '대표자명' : '직원명'}</span><input type="text" name="name" required maxlength="30" autocomplete="off" value="${esc(me.contact_name || '')}"></label>
+  app.querySelector('#myInfo').onclick = () => { guide.done('info'); const w = modal('내 정보', `<p class="hint">화면 인사말과 문의·계약 기록에 표시되는 이름입니다.</p>
+    <label class="field"><span>${isAdmin() ? '이름' : isProspect() || me.agency_role === 'owner' ? '대표자명' : '직원명'}</span><input type="text" name="name" required maxlength="30" autocomplete="off" value="${esc(me.contact_name || '')}" ${me.role === 'manager' ? 'readonly' : ''}></label>
+    ${me.role === 'manager' ? '<p class="hint">담당 대리점이 이름으로 연결되어 있어 이름은 총관리자만 바꿀 수 있습니다.</p>' : ''}
     <label class="field"><span>연락처</span><input type="tel" name="phone" maxlength="20" value="${esc(me.phone || '')}"></label>
-    <p class="hint">아이디(이메일): ${esc(me.email || '')}</p>`, async (v) => {
+    <p class="hint">아이디(이메일): ${esc(me.email || '')}</p>
+    ${canInstall() ? '<button type="button" class="btn small sg-again" id="insAgain">앱으로 설치하기</button> ' : ''}${guide.on() ? '<button type="button" class="btn small sg-again" id="sgAgain">처음 사용 안내 다시 보기</button>' : ''}`, async (v) => {
     const { error } = await sb.rpc('update_my_profile', { p_name: v.name.trim(), p_phone: v.phone.trim() });
     if (error) throw (/function|update_my_profile/i.test(error.message) ? new Error('이름 수정 기능을 쓰려면 데이터베이스 변경(v23)이 필요합니다. 본사에 문의해 주세요.') : error);
     Object.assign(me, { contact_name: v.name.trim(), phone: v.phone.trim() }); toast('저장했습니다.'); render();
-  });
+  }); const ins = w.querySelector('#insAgain'); if (ins) ins.onclick = () => { w.remove(); installHelp(); }; const again = w.querySelector('#sgAgain'); if (again) again.onclick = () => { w.remove(); app.querySelector('#myInfo')?.focus(); guide.replay(); }; };
   if (app.querySelector('#gs')) app.querySelector('#gs').onsubmit = (e) => {
     e.preventDefault(); const q = cleanQ(e.target.q.value); if (!q) return;
     resetView(); st.tab = 'search'; st.gq = q; render();
@@ -737,8 +757,10 @@ async function render() {
     if (!hqBound) { hqBound = true; document.addEventListener('click', (e) => hqOutside(e)); document.addEventListener('keydown', (e) => hqOutside(e)); }
   }
   app.querySelector('.brand').onclick = () => goTab('home');
-  // 로그인 후 처음 한 번: 새 알림 요약 팝업
-  if (!isProspect()) showLoginBrief(isAdmin()
+  guide.visit(st.tab, [...tabs, ...(isAdmin() ? HQ_TABS : [])].map(([k]) => k), goTab);
+  // 로그인 후 처음 한 번: 새 알림 요약 팝업 (첫 사용 안내가 뜬 접속에는 띄우지도 기록하지도 않음 → 다음 접속 때 알림)
+  if (guide.due()) guide.open();
+  else if (!isProspect() && !guide.quiet()) showLoginBrief(isAdmin()
     ? [['inbox', '답변이 필요한 문의', qCnt], ['contracts', '본사 날인이 필요한 전자계약', ctCnt], ['users', '가입 승인 대기', pendingCnt], ['onboarding', '검토할 개설 신청', obPending]]
     : [['board', '답변이 도착한 문의', qCnt], ['notices', '새 공지사항', newNotice || 0], ['library', '새로 올라온 자료', newLib || 0], ['settle', '새 정산·지급 자료', newDocs], ['contracts', '날인할 전자계약', ctReady ? ctCnt : 0], ['myagency', '직원 가입 승인 대기', memberPending]].filter(([k]) => menuOn(k)),
   goTab, { seenNotice: safeLS.get(seenKey) || '1970-01-01', seenLib: safeLS.get(libSeenKey) || new Date(Date.now() - 14 * 864e5).toISOString(),
@@ -773,7 +795,7 @@ async function render() {
     if (st.tab === 'order') return isAdmin() ? viewHome(main, { pendingCnt }) : await viewOrder(main);
     if (st.tab === 'orders') return isAdmin() ? await viewOrdersAdmin(main) : viewHome(main, { pendingCnt });
     if (st.tab === 'easypos' && isSuper() && me.status === 'approved') {
-      const { showProducts } = await import('./easypos.js?v=9a692bf');
+      const { showProducts } = await import('./easypos.js?v=b4cca45');
       if (!main.isConnected || !isSuper() || st.tab !== 'easypos') return;
       return showProducts(main, { sb, esc, liveSearch, user: me.id });
     }
@@ -1494,7 +1516,7 @@ async function viewHqMap(main) {
   const mgrTeam = new Map();
   rows.forEach((r) => { if (r.mgr_name && !mgrTeam.has(r.mgr_name)) mgrTeam.set(r.mgr_name, r.team); });
 
-  const teams = [...new Set([...mgrTeam.values(), ...leads.map((x) => x.team), '채널영업1팀', '채널영업2팀'].filter(Boolean))].sort();
+  const teams = [...new Set([...mgrTeam.values(), ...leads.map((x) => x.team).filter((t) => t !== '본부'), '채널영업1팀', '채널영업2팀'].filter(Boolean))].sort();
   const cnt = (n) => rows.filter((r) => r.mgr_name === n).length;
   const unmapped = [...dir.keys()].filter((c) => !rows.some((r) => r.agency_code === c)).sort((a, b) => Number(a) - Number(b));
   const sel = st.hmSel || '__all';   // '__all' 전체 · '__none' 미지정 · 담당자 이름
@@ -1533,6 +1555,7 @@ async function viewHqMap(main) {
       <aside class="card hm2-side">
         <button type="button" class="hm2-it ${sel === '__all' ? 'on' : ''}" data-hs="__all"><span>전체</span><small>${rows.length}</small></button>
         <button type="button" class="hm2-it warn ${sel === '__none' ? 'on' : ''}" data-hs="__none"><span>담당자 없음</span><small>${unmapped.length}</small></button>
+        <div class="hm2-team"><div class="hm2-th"><b>본부장</b>${((l) => l ? `<button type="button" class="hm2-lead" data-hlead="본부" title="눌러서 변경">${esc(l.name)}</button>` : '<button type="button" class="link small" data-hlead="본부">본부장 지정</button>')(leads.find((x) => x.team === '본부'))}</div></div>
         ${teams.map((t) => { const lead = leads.find((x) => x.team === t); const ms = targets.filter((n) => mgrTeam.get(n) === t);
           return `<div class="hm2-team"><div class="hm2-th"><b>${esc(t||'팀 미지정')}</b>${!t ? '' : lead ? `<button type="button" class="hm2-lead" data-hlead="${esc(t)}" title="팀장: 팀 전체를 봅니다 (눌러서 변경)">팀장 ${esc(lead.name)}</button>` : `<button type="button" class="link small" data-hlead="${esc(t)}">팀장 지정</button>`}</div>
           ${ms.map((n) => `<button type="button" class="hm2-it ${sel === n ? 'on' : ''}" data-hs="${esc(n)}"><span>${esc(n)}${joined.has(n) ? ' <i class="hm2-on" title="사이트 가입함">●</i>' : ''}</span><small>${cnt(n)}</small></button>`).join('') || '<p class="muted small" style="margin:4px 10px">담당자 없음</p>'}</div>`; }).join('')}
@@ -1567,8 +1590,9 @@ async function viewHqMap(main) {
   main.querySelector('#newMove').onclick=()=>move([],inputs().filter(x=>x.checked).map(x=>x.value),main.querySelector('#newTo').value).catch(fail);
   main.querySelector('#hmGo').onclick=()=>move(cks(),[],main.querySelector('#hmTo').value,main.querySelector('#hmTeam').value).catch(fail);
   main.querySelectorAll('[data-hlead]').forEach((b) => b.onclick = () => { const t = b.dataset.hlead, cur = leads.find((x) => x.team === t);
-    modal(`${t} 팀장`, `<p class="hint">팀장은 ${esc(t)} 대리점 전체를 봅니다. 이름은 초대할 때 적는 이름과 같아야 합니다.</p>
-      <label class="field"><span>팀장 이름</span><input name="name" value="${esc(cur?.name || '')}" autocomplete="off" placeholder="비우면 팀장 지정 해제"></label>`, async (v) => {
+    const top = t === '본부', who = top ? '본부장' : '팀장';
+    modal(top ? '본부장' : `${t} 팀장`, `<p class="hint">${top ? '본부장은 개설 신청을 담당과 상관없이 모두 처리합니다. 대리점별 문의·정산은 열리지 않습니다.' : `팀장은 ${esc(t)} 대리점 전체를 보고, 개설 신청은 담당과 상관없이 모두 처리합니다.`} 이름은 초대할 때 적는 이름과 같아야 합니다.</p>
+      <label class="field"><span>${who} 이름</span><input name="name" value="${esc(cur?.name || '')}" autocomplete="off" placeholder="비우면 ${who} 지정 해제"></label>`, async (v) => {
       if (cur) { const { error } = await sb.from('hq_leads').delete().eq('name', cur.name); if (error) throw error; }
       const n = String(v.name || '').trim();
       if (n) { const { error } = await sb.from('hq_leads').upsert({ name: n, team: t }); if (error) throw error; }
@@ -1599,7 +1623,7 @@ async function viewUsers(main) {
   const hqCount = (u) => {
     const reg = agencies.filter((a) => a.manager_id === u.id).length, mine = (hm.data || []).filter((x) => nsp(x.mgr_name) === nsp(u.contact_name)).length;
     const lead = (hl.data || []).find((x) => nsp(x.name) === nsp(u.contact_name)), team = lead ? (hm.data || []).filter((x) => nsp(x.team) === nsp(lead.team)).length : 0;
-    return `${lead ? `${esc(lead.team)} 팀장 · 팀 전체 <b>${team}</b>곳` : `담당 대리점 <b>${Math.max(mine, reg)}</b>곳`}${mine || lead ? '' : reg ? '' : ' <small class="muted">— 담당자 매핑표에 같은 이름이 없음</small>'}${lead ? '' : `<div class="muted small">파트너센터 등록 ${reg}곳</div>`}`;
+    return `${lead?.team === '본부' ? '본부장 · 개설 신청 전체' : lead ? `${esc(lead.team)} 팀장 · 팀 전체 <b>${team}</b>곳` : `담당 대리점 <b>${Math.max(mine, reg)}</b>곳`}${mine || lead ? '' : reg ? '' : ' <small class="muted">— 담당자 매핑표에 같은 이름이 없음</small>'}${lead ? '' : `<div class="muted small">파트너센터 등록 ${reg}곳</div>`}`;
   };
   const prospects = users.filter((u) => u.role === 'prospect' && u.status === 'approved');
   const who = (u) => `<b>${esc(u.contact_name || '-')}</b> <button type="button" class="link ename" data-ename="${u.id}" title="이름·연락처 수정">수정</button><div style="color:var(--muted);font-size:12.5px">${esc(u.email)}${u.phone ? ' · ' + esc(u.phone) : ''}${u.requested_role === 'prospect' ? ` · 영업담당 <b>${esc(u.sales_rep || '미입력')}</b>` : ''}</div>`;
@@ -2243,7 +2267,7 @@ const libOpen = new Set();
 async function loadLib() {
   const [{ data: cats, error: e1 }, { data: pages, error: e2 }, { data: files }] = await Promise.all([
     sb.from('lib_categories').select('*').order('sort').order('id'),
-    sb.from('lib_pages').select('id,category_id,title,icon,sort,updated_at,created_at,author_name,featured,summary,body').order('sort').order('id'),
+    sb.from('lib_pages').select('*').order('sort').order('id'),
     sb.from('common_files').select('id,page_id,file_name,storage_path').not('page_id', 'is', null).order('id'),
   ]);
   if (e1) throw e1; if (e2) throw e2;
@@ -2254,6 +2278,13 @@ async function loadLib() {
   });
   return { cats, pages, fileNames, pageFiles };
 }
+// 열람 등급 (v62): 본사 전용은 DB가 대리점에 주지 않는다. 화면 표시는 본사 사람이 헷갈리지 않게 하는 용도
+const catHq = (cats, id) => catPath(cats, id).some((c) => c.hq_only);
+const pageHq = (cats, p) => !!p.hq_only || catHq(cats, p.category_id);
+const hqTag = (on) => on ? ' <span class="hq-tag">본사 전용</span>' : '';
+const levelField = (on, lock, what) => `<label class="field"><span>열람 등급</span><select name="level" ${lock ? 'disabled' : ''}>
+    <option value="all">전체 (승인된 대리점과 본사)</option><option value="hq" ${on || lock ? 'selected' : ''}>본사 전용 (본사 담당자, 총관리자)</option></select>
+    <small class="muted">${lock ? '상위 분류가 본사 전용이라 함께 본사 전용입니다.' : what}</small></label>`;
 const catChildren = (cats, pid) => cats.filter((c) => (c.parent_id ?? null) === (pid ?? null));
 function catPath(cats, id) {
   const out = []; let c = cats.find((x) => x.id === id);
@@ -2297,11 +2328,14 @@ function libTerms(q) {
   }).filter((t) => t.w);
 }
 // 첨부파일 내용 색인 (GitHub Actions가 만든 common/lib-index.json — 3시간마다·업로드 후 갱신)
+// 대리점은 본사 전용을 뺀 색인을 읽는다 (v62). 그 색인이 아직 없으면 예전 색인으로 시도하고, 막혀 있으면 첨부 내용 검색만 빠진다
 let libIdx = null, libIdxAt = 0;
 async function loadLibIndex() {
   if (libIdx && Date.now() - libIdxAt < 10 * 60 * 1000) return libIdx;
   try {
-    const { data: su, error } = await sb.storage.from(BUCKET).createSignedUrl('common/lib-index.json', 60);
+    const sign = (n) => sb.storage.from(BUCKET).createSignedUrl(`common/${n}.json`, 60);
+    let { data: su, error } = await sign(isAdmin() ? 'lib-index' : 'lib-index-open');
+    if (error && !isAdmin()) ({ data: su, error } = await sign('lib-index'));
     if (error) throw error;
     const r = await fetch(`${su.signedUrl}&t=${Date.now()}`, { cache: 'no-store' });
     const j = r.ok ? await r.json() : { files: [] };
@@ -2419,7 +2453,7 @@ async function viewLibrary(main) {
     libOpen.add(id); Object.assign(st, { libCat: id, libPage: null, libQ: '', libProd: null }); render();
   });
   main.querySelectorAll('[data-tpage]').forEach((el) => el.onclick = () => { Object.assign(st, { libPage: Number(el.dataset.tpage), libQ: '', libProd: null }); render(); });
-  const ac = main.querySelector('#addCat'); if (ac) ac.onclick = () => catDialog(null, null);
+  const ac = main.querySelector('#addCat'); if (ac) ac.onclick = () => catDialog(null, null, lib);
 
   if (st.libCat === 'naver') return naverView(lmain);
   if (st.libQ) return libSearchView(lmain, lib);
@@ -2436,7 +2470,7 @@ function treeHtml(lib, pid, depth) {
     const lead = depth === 0 ? numBadge(topNo(lib.cats, c.id)) : '';
     return `<div class="tnode d${Math.min(depth, 2)}">
       <div class="trow cat d${Math.min(depth, 2)} ${st.libCat === c.id && !st.libPage ? 'on' : ''}" data-tcat="${c.id}">
-        ${lead}<span class="tn">${esc(c.name)}</span>
+        ${lead}<span class="tn">${esc(c.name)}${hqTag(c.hq_only)}</span>
         <span class="tc">${catPageCount(lib.cats, lib.pages, c.id) || ''}</span><span class="tw">${hasKids ? (open ? '▾' : '▸') : ''}</span></div>
       ${open && hasKids ? `<div class="tkids">${treeHtml(lib, c.id, depth + 1)}</div>` : ''}
     </div>`;
@@ -2448,7 +2482,7 @@ const libBadge = (p) => p.created_at && daysAgo(p.created_at) < 7 ? ' <span clas
   : p.updated_at && daysAgo(p.updated_at) < 7 && (new Date(p.updated_at) - new Date(p.created_at)) > 864e5 ? ' <span class="new upd">UP</span>' : '';
 function pageCards(pages, cats) {
   return `<div class="pcards">${pages.map((p) => `<div class="pcard" data-goto-page="${p.id}">
-    <div class="pc-t">${p.featured ? '<span class="star">★</span>' : ''}${esc(p.title)}${libBadge(p)}</div>
+    <div class="pc-t">${p.featured ? '<span class="star">★</span>' : ''}${esc(p.title)}${hqTag(p.hq_only || (cats && pageHq(cats, p)))}${libBadge(p)}</div>
     <div class="pc-m">${cats ? esc(catPath(cats, p.category_id).map((c) => c.name).join(' › ')) : esc(libSummary(p))}</div></div>`).join('')}</div>`;
 }
 
@@ -2487,7 +2521,7 @@ function pageRows(pages, lib, cats) {
     return `<div class="prow" data-goto-page="${p.id}">
       <div class="pr-thumb" data-thumb="${p.id}"><span class="pr-ph"><small>${esc(exts[0] || '글')}</small></span></div>
       <div class="pr-body">
-        <div class="pr-t">${p.featured ? '<span class="star">★</span>' : ''}${esc(p.title)}${libBadge(p)}</div>
+        <div class="pr-t">${p.featured ? '<span class="star">★</span>' : ''}${esc(p.title)}${hqTag(pageHq(lib.cats, p))}${libBadge(p)}</div>
         ${sum ? `<div class="pr-s">${esc(sum)}</div>` : ''}
         <div class="pr-chips"><span class="kchip k-${kk}">${kn}</span>
           ${exts.map((e) => `<span class="fchip">${esc(e)}</span>`).join('')}
@@ -2545,7 +2579,7 @@ function libHomeView(el, lib) {
     <div class="nv-banner" id="nvGo"><span class="nv-logo">N</span><div><b>네이버 커넥트 기능·업데이트</b><span>커넥트에 어떤 기능이 있는지 검색하고, 버전별 업데이트를 확인하세요 · 네이버 안내가 바뀌면 자동 반영</span></div><em>바로 가기 ›</em></div>
     ${feat.length ? `<h3 class="section-title">추천 자료</h3>${pageCards(feat, lib.cats)}<div style="height:18px"></div>` : ''}
     <div class="ccards">${tops.map((c, i) => `<div class="ccard" data-goto-cat="${c.id}"><div class="cc-i">${numBadge(i + 1, true)}</div>
-      <div class="cc-t">${esc(c.name)}</div><div class="cc-m">자료 ${catPageCount(lib.cats, lib.pages, c.id)}개</div></div>`).join('')
+      <div class="cc-t">${esc(c.name)}${hqTag(c.hq_only)}</div><div class="cc-m">자료 ${catPageCount(lib.cats, lib.pages, c.id)}개</div></div>`).join('')
       || '<div class="empty">아직 분류가 없습니다.</div>'}</div>
     ${recent.length ? `<h3 class="section-title">최근 업데이트</h3>${pageCards(recent, lib.cats)}` : ''}`;
   el.querySelectorAll('[data-goto-cat]').forEach((c) => c.onclick = () => { st.libCat = Number(c.dataset.gotoCat); render(); });
@@ -2585,7 +2619,7 @@ function libCatView(el, lib) {
   const pages = lib.pages.filter((p) => p.category_id === c.id && keep(p)).sort(ord);
   const groups = kids.map((k) => ({ k, ps: under(k.id).filter(keep).sort(ord) })).filter((g) => g.ps.length);
   el.innerHTML = `${crumbs(lib, c.parent_id)}
-    <div class="lib-head"><h2>${c.parent_id ? '' : numBadge(topNo(lib.cats, c.id), true)} ${esc(c.name)}</h2>
+    <div class="lib-head"><h2>${c.parent_id ? '' : numBadge(topNo(lib.cats, c.id), true)} ${esc(c.name)}${hqTag(catHq(lib.cats, c.id))}</h2>
       ${isSuper() ? `<div class="lib-actions"><button class="btn small primary" id="addPage">+ 페이지</button>
         ${!c.parent_id ? '<button class="btn small" id="addSub">+ 하위 분류</button>' : ''}
         <button class="btn small" id="editCat">분류 편집</button><button class="btn small danger" id="delCat">분류 삭제</button></div>` : ''}</div>
@@ -2598,7 +2632,7 @@ function libCatView(el, lib) {
   el.querySelectorAll('[data-goto-cat]').forEach((k) => k.onclick = () => { st.libCat = Number(k.dataset.gotoCat); render(); });
   if (isSuper()) {
     el.querySelector('#addPage').onclick = () => { st.libEdit = { page: 'new', cat: c.id }; render(); };
-    const as = el.querySelector('#addSub'); if (as) as.onclick = () => catDialog(null, c.id);
+    const as = el.querySelector('#addSub'); if (as) as.onclick = () => catDialog(null, c.id, lib);
     el.querySelector('#editCat').onclick = () => catDialog(c, c.parent_id, lib);
     el.querySelector('#delCat').onclick = async () => {
       const n = catPageCount(lib.cats, lib.pages, c.id);
@@ -2616,7 +2650,7 @@ function libCatView(el, lib) {
 }
 
 function catDialog(cat, parentId, lib) {
-  const isEdit = !!cat;
+  const isEdit = !!cat, cats = lib?.cats || [], levels = cats.some((c) => 'hq_only' in c);   // v62 적용 전에는 등급 칸을 숨김
   const parentOpts = lib && isEdit && !catChildren(lib.cats, cat.id).length
     ? `<label class="field"><span>상위 분류</span><select name="parent"><option value="">(최상위)</option>${catChildren(lib.cats, null).filter((c) => c.id !== cat.id)
         .map((c) => `<option value="${c.id}" ${c.id === cat.parent_id ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>` : '';
@@ -2624,10 +2658,11 @@ function catDialog(cat, parentId, lib) {
     <div class="row-icon"><label class="field"><span>아이콘</span><input type="text" name="icon" maxlength="4" value="${esc(cat?.icon || '')}"></label>
     <label class="field"><span>분류 이름</span><input type="text" name="name" required maxlength="60" value="${esc(cat?.name || '')}"></label></div>
     <label class="field"><span>순서 <small>(작을수록 위)</small></span><input type="text" name="sort" inputmode="numeric" value="${cat?.sort ?? ''}"></label>
-    ${parentOpts}`, async (v) => {
+    ${parentOpts}${levels ? levelField(cat?.hq_only, catHq(cats, isEdit ? cat.parent_id : parentId), '본사 전용으로 두면 이 분류와 그 아래 자료를 대리점이 볼 수 없습니다.') : ''}`, async (v) => {
     const row = { name: v.name.trim(), icon: v.icon.trim() || '', sort: parseInt(v.sort, 10) || 0 };
     if (parentOpts) row.parent_id = v.parent ? Number(v.parent) : null;
     if (!isEdit) row.parent_id = parentId;
+    if (levels && v.level) row.hq_only = v.level === 'hq';
     const r = isEdit ? await sb.from('lib_categories').update(row).eq('id', cat.id)
                      : await sb.from('lib_categories').insert(row).select('id').single();
     if (r.error) throw r.error;
@@ -2653,7 +2688,7 @@ async function libPageView(el, lib) {
     <article class="card lib-page">
       <div class="page-head"><div></div>
         ${isSuper() ? '<div class="lib-actions"><button class="btn small" id="editP">편집</button><button class="btn small danger" id="delP">삭제</button></div>' : ''}</div>
-      <h1 class="page-title">${esc(p.title)}</h1>
+      <h1 class="page-title">${esc(p.title)}${hqTag(pageHq(lib.cats, p))}</h1>
       <div class="meta">${esc(p.author_name || '')} · 최종 수정 ${fmt(p.updated_at)}<span id="pvStat"></span></div>
       ${p.body ? `<div class="md body-md">${md(p.body)}</div>` : ''}
       ${files?.length ? `<h4 class="att-title">첨부파일 ${files.length}</h4>${commonFilesHtml(files)}` : ''}
@@ -2997,7 +3032,7 @@ async function guessAgency(file) {
 }
 async function viewSettleAdmin(main) {
   if (NS_ON && (st.sSeg || 'naver') === 'naver') {
-    main.innerHTML = `<div class="iss-head"><div><h2>정산·지급</h2><p>원본 엑셀을 올리면 대리점코드별로 나눠 저장합니다. <b>공개</b>한 달만 해당 대리점(대표자·직원)에게 보입니다.</p></div></div>${settleSeg('naver')}<div id="nsBox"></div>`;
+    main.innerHTML = `<div class="iss-head"><div><h2>정산·지급</h2><p>${isSuper() ? '원본 엑셀을 올리면 대리점코드별로 나눠 저장합니다. ' : ''}<b>공개</b>한 달만 해당 대리점(대표자·직원)에게 보입니다.</p></div></div>${settleSeg('naver')}<div id="nsBox"></div>`;
     bindSettleSeg(main); return naverAdminView(main.querySelector('#nsBox'));
   }
   const per = st.sdP || ymNow(-1);
@@ -3456,7 +3491,7 @@ async function naverAdminView(el) {
   const takeDed = async (file) => {
     const pv = el.querySelector('#nsPrev'); pv.innerHTML = '<p class="muted">지급차감 엑셀 읽는 중… (20MB 파일은 30초 정도 걸립니다)</p>';
     try {
-      const [X, { parseNaverDed, saveNaverDed, dedCutoff, splitNaverDed, uploadDedSplit }] = await Promise.all([loadXLSX(), import('./naver-ded.js?v=9a692bf')]);
+      const [X, { parseNaverDed, saveNaverDed, dedCutoff, splitNaverDed, uploadDedSplit }] = await Promise.all([loadXLSX(), import('./naver-ded.js?v=b4cca45')]);
       const buf = await file.arrayBuffer();
       const P = parseNaverDed(X, buf, dedCutoff(file.name, todayStr()));   // 파일 이름 날짜(…_20261224_…)까지는 확정으로 봄
       const has = new Set(months.map((m) => m.month)), dF = (d) => d.slice(2).replace(/-/g, '.');
@@ -3489,7 +3524,7 @@ async function naverAdminView(el) {
   const take = async (file) => {
     const pv = el.querySelector('#nsPrev'); pv.innerHTML = '<p class="muted">엑셀 읽는 중… (큰 파일은 10초 정도 걸립니다)</p>';
     try {
-      const [X, { parseNaverSettle }] = await Promise.all([loadXLSX(), import('./naver-settle.js?v=9a692bf')]);
+      const [X, { parseNaverSettle }] = await Promise.all([loadXLSX(), import('./naver-settle.js?v=b4cca45')]);
       const P = parseNaverSettle(X, await file.arrayBuffer()), A = Object.values(P.agencies);
       const S = (k) => A.reduce((a, x) => a + (x[k] || 0), 0), old = months.find((m) => m.month === P.month);
       pv.innerHTML = `<div class="ns-pv"><b>${P.month}</b> (${esc(P.period)}) · 대리점 ${A.length}곳 · 가맹점 상세 ${nW(P.detail.length)}건
@@ -3533,7 +3568,7 @@ async function libSearchView(el, lib) {
       <p class="muted">제목·설명·본문·첨부파일명과 첨부 PDF·이미지 안의 글자까지 찾았습니다. 띄어쓰기는 무시합니다.${syn.length ? `<br>같은 뜻으로도 찾음: ${syn.join(' / ')}` : ''}</p></div>
     ${partial ? '<div class="card lib-note">검색어가 모두 들어 있는 자료가 없어, 일부만 맞는 자료를 보여 드립니다.</div>' : ''}
     ${rows.length ? `<div class="lsr">${rows.map((r) => `<div class="card lsr-row">
-      <div class="lsr-h" data-goto-page="${r.p.id}"><div><div class="lsr-t">${r.p.featured ? '<span class="star">★</span>' : ''}${esc(r.p.title)}</div>
+      <div class="lsr-h" data-goto-page="${r.p.id}"><div><div class="lsr-t">${r.p.featured ? '<span class="star">★</span>' : ''}${esc(r.p.title)}${hqTag(pageHq(lib.cats, r.p))}</div>
         <div class="lsr-m">${esc(catPath(lib.cats, r.p.category_id).map((c) => c.name).join(' › '))}${r.p.summary ? ` · ${esc(r.p.summary)}` : ''}</div></div></div>
       ${r.spots.map((x) => `<button type="button" class="lsr-spot" data-pv="${esc(x.path)}" data-name="${esc(x.name)}" data-pg="${x.page}">
         <span class="lsr-f">${esc(x.name)}${x.multi ? ` · <b>${x.page}쪽</b>` : ''}</span><span class="lsr-s">${x.snip || '내용에서 찾음'}</span></button>`).join('')}
@@ -3552,6 +3587,7 @@ async function viewLibEdit(main, lib) {
     const r = await sb.from('lib_pages').select('*').eq('id', st.libEdit.page).single(); if (r.error) throw r.error; p = r.data;
     files = (await sb.from('common_files').select('*').eq('page_id', p.id).order('id')).data || [];
   }
+  const levels = lib.cats.some((c) => 'hq_only' in c);
   const catOpts = (pid, depth) => catChildren(lib.cats, pid).map((c) => `<option value="${c.id}" ${c.id === p.category_id ? 'selected' : ''}>${'　'.repeat(depth)}${esc(c.name)}</option>${catOpts(c.id, depth + 1)}`).join('');
   main.innerHTML = `<div class="bar"><button class="btn" id="back">← 취소</button><h2>${isNewP ? '새 페이지' : '페이지 편집'}</h2></div>
     <form class="card form-card wide" id="pf">
@@ -3563,18 +3599,23 @@ async function viewLibEdit(main, lib) {
       <div class="field"><span>본문</span>${mdEditor('body', p.body, 18)}</div>
       ${files.length ? `<div class="field"><span>기존 첨부파일</span>${commonFilesHtml(files, true)}</div>` : ''}
       <label class="field"><span>첨부파일 추가 <small>(여러 개 가능, 파일당 50MB 이하 · 같은 이름이면 새 파일로 교체)</small></span><input type="file" name="files" multiple></label>
-      <p class="hint">자료실은 모든 승인된 대리점이 볼 수 있습니다.</p>
+      ${levels ? '<div id="lvBox"></div>' : '<p class="hint">자료실은 모든 승인된 대리점이 볼 수 있습니다.</p>'}
       <button class="btn primary" id="sub">${isNewP ? '등록' : '저장'}</button><span class="progress" id="prog"></span>
     </form>`;
   bindMdEditors(main); bindRemoveFiles(main);
   main.querySelector('#back').onclick = () => { st.libEdit = null; render(); };
+  // 등급 칸: 고른 분류가 본사 전용이면 바꿀 수 없음
+  const pform = main.querySelector('#pf'), lvBox = main.querySelector('#lvBox'); let lv = !!p.hq_only;
+  const drawLv = () => { lvBox.innerHTML = levelField(lv, catHq(lib.cats, Number(pform.category_id.value)), '본사 전용은 대리점의 목록과 검색에 나오지 않고 파일도 열리지 않습니다.');
+    pform.level.onchange = () => { lv = pform.level.value === 'hq'; }; };
+  if (lvBox) { drawLv(); pform.category_id.onchange = drawLv; }
   main.querySelector('#pf').onsubmit = async (e) => {
     e.preventDefault(); const f = e.target; const btn = main.querySelector('#sub'); btn.disabled = true;
     const newFiles = [...f.files.files];
     if (newFiles.some((x) => x.size > 50 * 1024 * 1024)) { btn.disabled = false; return toast('50MB를 넘는 파일이 있습니다.', true); }
     try {
       const row = { title: f.title.value.trim(), icon: f.icon.value.trim() || '', body: f.body.value,
-                    category_id: Number(f.category_id.value), sort: parseInt(f.sort.value, 10) || 0, featured: f.featured.checked };
+                    category_id: Number(f.category_id.value), sort: parseInt(f.sort.value, 10) || 0, featured: f.featured.checked, ...(levels ? { hq_only: lv } : {}) };
       let id = p.id;
       if (isNewP) {
         row.author_name = me.contact_name || me.email;
@@ -3958,7 +3999,7 @@ let rankMap = new Map(), rankAuto = new Set(), agDir = new Map();
 // 대리점 화면: 내 순위만 (다른 대리점 이름·수량은 가림)
 function myRankCard(r, error) {
   const date = r?.base_date ? String(r.base_date).slice(5).replace('-', '.') + ' 기준' : '';
-  const tabs = [...RK_MODES, ['income', '예상 수익']];
+  const tabs = [...RK_MODES, ...(menuOn('settle') ? [['income', '예상 수익']] : [])];
   return `<div class="card rk">
     <div class="rk-head"><h3>네이버 커넥트 설치 순위</h3><span class="rk-date">${esc(date)}</span></div>
     <div class="rk-ctl"><div class="rk-seg rk-agency">${tabs.map(([key, label]) =>
@@ -4461,6 +4502,7 @@ async function viewHome(main, { pendingCnt }) {
     ${!menuOn('library') ? '' : `<section class="h-sec"><div class="h-box-head"><h3>자료실 바로가기</h3></div>
       <div class="h-cats">${tops.map((c, i) => `<button class="h-cat" data-cat="${c.id}">${numBadge(i + 1)}${esc(c.name)}</button>`).join('')}</div></section>`}`;
   bindNewsTicker(main, news);
+  guide.card(main, { staff: (mmR.data || []).some((m) => m.status === 'approved' && m.agency_role === 'staff') });
 
   const go = (patch) => { resetView(); Object.assign(st, { q: '', filter: 'all', libCat: null, libPage: null, libQ: '' }, patch); window.scrollTo(0, 0); render(); };
   if (admin) { rankPolicy = P; bindRank(main); }
@@ -4479,7 +4521,7 @@ async function viewHome(main, { pendingCnt }) {
   if (P) {
     bindPolicy(main.querySelector('.h-policy'), P);
     main.querySelector('[data-polopen]').onclick = () => showPolicy(P);
-    if (!admin && !policySeen(P)) showPolicyAuto(P);   // 대리점: 로그인 후 첫 화면에서 (오늘 하루 보지 않기 전까지)
+    if (!admin && !guide.quiet() && !policySeen(P)) showPolicyAuto(P);   // 대리점: 로그인 후 첫 화면에서 (오늘 하루 보지 않기 전까지)
   }
   main.querySelectorAll('[data-new]').forEach((b) => b.onclick = () => {
     if (b.dataset.new === 'notice') return go({ tab: 'notices', noticeEdit: 'new' });
@@ -4541,7 +4583,7 @@ async function viewFaq(main) {
       </div>`).join('')
       : `<div class="faq-empty">${all.length ? '찾는 질문이 없습니다. 다른 단어로 검색하거나 1:1 문의를 남겨 주세요.' : (isSuper() ? '아직 FAQ가 없습니다. ＋ FAQ 추가로 첫 질문을 등록하세요.' : '아직 등록된 FAQ가 없습니다.')}</div>`}</div>
 
-    ${!isAdmin() ? `<div class="faq-cta"><div><b>원하는 답을 찾지 못하셨나요?</b><span>담당자가 직접 확인하고 답변드립니다.</span></div>
+    ${!isAdmin() && menuOn('board') ? `<div class="faq-cta"><div><b>원하는 답을 찾지 못하셨나요?</b><span>담당자가 직접 확인하고 답변드립니다.</span></div>
       <button class="btn primary" id="ask">1:1 문의하기</button></div>` : ''}`;
 
   main.querySelector('#fs').onsubmit = (e) => { e.preventDefault(); st.faqQ = cleanQ(e.target.q.value); st.faqOpen = null; render(); };
@@ -4640,15 +4682,33 @@ function bindFaqSuggest(root) {
 // =====================================================================
 //  직원 관리 (대표자 전용, 옛 '우리 대리점'): 대리점 정보 · 직원 가입 승인 · 이용 중지
 // =====================================================================
+const staffInvite = () => `[${cfg.SITE_TITLE}] ${agencyName(me.agency_code)} 직원 가입 안내\n\n1. 사이트 접속: ${location.origin + location.pathname}\n2. [가입 신청] → 구분 '직원' 선택\n3. 대리점 코드 ${me.agency_code} 입력\n4. 가입 후 대표자 승인이 나면 이용할 수 있습니다.`;
 async function viewMyAgency(main) {
-  const { data: members, error } = await sb.rpc('my_members'); if (error) throw error;
+  const [{ data: members, error }, sm, am] = await Promise.all([sb.rpc('my_members'), sb.from('staff_menus').select('user_id,hidden').eq('agency_code', me.agency_code),
+    sb.from('agency_menus').select('hidden').eq('agency_code', me.agency_code).maybeSingle()]);
+  if (error) throw error;
+  const canMenu = !sm.error, hq = am.data?.hidden || [], hiddenOf = new Map((sm.data || []).map((x) => [x.user_id, x.hidden || []]));   // DB 변경(v61) 전이면 메뉴 정하기를 숨김
+  const offText = (m) => STAFF_MENUS.filter(([k]) => (hiddenOf.get(m.id) || []).includes(k)).map(([, l]) => l).join(', ');
+  // 직원이 볼 메뉴 고르기. approve면 메뉴를 먼저 저장하고 승인해, 승인 직후 잠깐이라도 끈 메뉴가 보이지 않게 한다
+  const menuDialog = (m, approve) => {
+    const off = hiddenOf.get(m.id) || [];
+    modal(approve ? '승인하고 메뉴 정하기' : '메뉴 권한', `<p class="hint"><b>${esc(m.contact_name || m.email)}</b> 직원에게 보여 줄 메뉴를 켜세요.</p>
+      <div class="sm-list">${STAFF_MENUS.map(([k, l, d]) => { const no = hq.includes(k); return `<label class="sm-row${no ? ' no' : ''}"><span><b>${esc(l)}</b><small>${no ? '본사가 꺼 둔 메뉴입니다' : esc(d)}</small></span>
+        <span class="mn-sw"><input type="checkbox" name="m_${k}" ${off.includes(k) || no ? '' : 'checked'} ${no ? 'disabled' : ''}><span></span></span></label>`; }).join('')}</div>
+      <p class="hint">전자계약과 직원 관리는 대표자만 볼 수 있습니다.</p>`, async (v) => {
+      const hide = STAFF_MENUS.map(([k]) => k).filter((k) => (hq.includes(k) ? off.includes(k) : !v[`m_${k}`]));
+      const { error: e } = await sb.rpc('owner_set_menus', { target: m.id, hide }); if (e) throw e;
+      if (approve) { const { error: e2 } = await sb.rpc('owner_manage', { target: m.id, action: 'approve' }); if (e2) throw e2; }
+      toast(approve ? '승인했습니다.' : '저장했습니다. 직원이 화면을 새로 열면 적용됩니다.'); bustBadges(); render();
+    }, approve ? '승인' : '저장');
+  };
   const code = me.agency_code, name = agencyName(code);
   const pending = members.filter((m) => m.status === 'pending');
   const active = members.filter((m) => m.status === 'approved');
   const stopped = members.filter((m) => m.status === 'rejected');
-  const invite = `[${cfg.SITE_TITLE}] ${name} 직원 가입 안내\n\n1. 사이트 접속: ${location.origin + location.pathname}\n2. [가입 신청] → 구분 '직원' 선택\n3. 대리점 코드 ${code} 입력\n4. 가입 후 대표자 승인이 나면 이용할 수 있습니다.`;
+  const invite = staffInvite();
   const row = (m, actions) => `<tr data-m="${m.id}"><td><b>${esc(m.contact_name || '-')}</b>${m.is_me ? ' <span class="role-chip owner">나</span>' : ''}
-      <div class="sub">${esc(m.email)}${m.phone ? ' · ' + esc(m.phone) : ''}</div></td>
+      <div class="sub">${esc(m.email)}${m.phone ? ' · ' + esc(m.phone) : ''}</div>${m.status === 'approved' && !m.is_me && m.agency_role !== 'owner' && offText(m) ? `<div class="sub sm-off">안 보이는 메뉴: ${esc(offText(m))}</div>` : ''}</td>
     <td><span class="role-chip ${m.status === 'pending' ? (m.requested_role || 'staff') : m.agency_role}">${ROLE_LABEL[m.status === 'pending' ? (m.requested_role || 'staff') : m.agency_role]}${m.status === 'pending' ? ' 신청' : ''}</span></td>
     <td class="sub">${fmt(m.created_at).slice(0, 10)}</td><td style="text-align:right;white-space:nowrap">${actions}</td></tr>`;
 
@@ -4666,26 +4726,29 @@ async function viewMyAgency(main) {
     </section>
 
     <section class="h-sec"><div class="h-box-head"><h3>승인 대기 ${pending.length ? `<span class="cnt-inline">${pending.length}</span>` : ''}</h3></div>
-      <div class="card"><table class="tbl"><tbody>${pending.length ? pending.map((m) => row(m,
+      <div class="card"><table class="tbl ma-tbl"><tbody>${pending.length ? pending.map((m) => row(m,
         `<button class="btn small primary" data-oa="approve">승인</button> <button class="btn small danger" data-oa="reject">거절</button>`)).join('')
         : '<tr><td><div class="empty small">대기 중인 가입 신청이 없습니다.</div></td></tr>'}</tbody></table></div>
       ${pending.some((m) => m.requested_role === 'owner') ? '<p class="hint" style="margin-top:8px">대표자로 신청한 계정을 승인하면 직원으로 등록됩니다. 대표자 변경은 본사 담당자에게 요청하세요.</p>' : ''}
     </section>
 
     <section class="h-sec"><div class="h-box-head"><h3>구성원 ${active.length}</h3></div>
-      <div class="card"><table class="tbl"><tbody>${active.map((m) => row(m,
-        m.is_me || m.agency_role === 'owner' ? '' : `<button class="btn small danger" data-oa="suspend">이용 중지</button>`)).join('')}</tbody></table></div>
+      <div class="card"><table class="tbl ma-tbl"><tbody>${active.map((m) => row(m,
+        m.is_me || m.agency_role === 'owner' ? '' : `${canMenu ? '<button class="btn small" data-menus>메뉴 권한</button> ' : ''}<button class="btn small danger" data-oa="suspend">이용 중지</button>`)).join('')}</tbody></table></div>
     </section>
 
     ${stopped.length ? `<section class="h-sec"><div class="h-box-head"><h3>중지·거절 ${stopped.length}</h3></div>
-      <div class="card"><table class="tbl"><tbody>${stopped.map((m) => row(m, `<button class="btn small" data-oa="approve">다시 승인</button>`)).join('')}</tbody></table></div></section>` : ''}`;
+      <div class="card"><table class="tbl ma-tbl"><tbody>${stopped.map((m) => row(m, `<button class="btn small" data-oa="approve">다시 승인</button>`)).join('')}</tbody></table></div></section>` : ''}`;
 
   main.querySelector('#copyInv').onclick = async () => {
+    guide.done('staff');
     try { await navigator.clipboard.writeText(invite); toast('안내 문구를 복사했습니다. 카톡 등에 붙여넣으세요.'); }
     catch { modal('직원 가입 안내 문구', `<textarea rows="8" style="width:100%">${esc(invite)}</textarea>`, async () => {}, '닫기'); }
   };
+  main.querySelectorAll('[data-menus]').forEach((b) => b.onclick = () => menuDialog(members.find((m) => m.id === b.closest('tr').dataset.m)));
   main.querySelectorAll('[data-oa]').forEach((b) => b.onclick = async () => {
     const action = b.dataset.oa, id = b.closest('tr').dataset.m;
+    if (action === 'approve' && canMenu) return menuDialog(members.find((m) => m.id === id), true);
     if (action !== 'approve' && !confirm(action === 'reject' ? '이 가입 신청을 거절할까요?' : '이 직원의 이용을 중지할까요?')) return;
     b.disabled = true;
     const { error: e } = await sb.rpc('owner_manage', { target: id, action });
@@ -4824,7 +4887,7 @@ let pdfLibs = null;
 async function pdfKit() {
   if (!pdfLibs) {
     const [pl, fk, pf, df, font] = await Promise.all([import('./vendor/pdf-lib.js'), import('./vendor/fontkit.js'),
-      import('./pdffill.js?v=print2'), import('./docfill.js?v=9a692bf'), fetch('fonts/kr.ttf').then((r) => r.arrayBuffer())]);
+      import('./pdffill.js?v=print2'), import('./docfill.js?v=b4cca45'), fetch('fonts/kr.ttf').then((r) => r.arrayBuffer())]);
     pdfLibs = { lib: { PDFDocument: pl.PDFDocument, rgb: pl.rgb, fontkit: fk.default }, ...pf, docData: df.docData, font };
   }
   return pdfLibs;
@@ -4912,7 +4975,7 @@ async function sealGuide(info, app, which = 'all') {
   const rg = (a) => (a.from === a.to ? `${a.from}쪽` : `${a.from}~${a.to}쪽`);
   const pg = (k) => { const p = pages[k]; if (!p || (which === 'apply' && k !== 'apply_1')) return ''; return p.copies && p.copies.length > 1 ? p.copies.map((c) => `${rg(c)}<br><small>${c.label}</small>`).join('<br>') : rg(p); };
   return `<div class="sg">
-    <div class="sg-key"><div><b>${corp ? '법인인감' : '대표자 인감'}</b> 인감증명서와 같은 도장</div><div><b>간인</b> 겹친 두 쪽에 걸쳐 찍기</div><div><b>2부</b> 계약서는 2부 모두 각각 날인</div></div>
+    <div class="sg-key"><div><b>${corp ? '법인인감' : '대표자 인감'}</b> 인감증명서와 같은 도장</div><div><b>간인</b> 겹친 두 쪽에 걸쳐 찍기</div><div><b>계약서</b> 모든 부에 각각 날인${corp ? ' (대리점 계약서는 3부)' : ''}</div></div>
     <table class="tbl sg-tbl"><tr><th>서류</th><th>부수</th><th>쪽</th><th>날인·기재 방법</th></tr>
     ${rows.map((x) => `<tr><td><b>${esc(x.t)}</b></td><td class="c">${x.n}부</td><td class="c">${pg(x.k)}</td><td><ul>${x.s.map((t) => `<li>${t}</li>`).join('')}</ul></td></tr>`).join('')}</table>
     <p class="hint">${which === 'all' ? '쪽 번호는 [전체 서류 한 번에] PDF 기준입니다. 부수가 이미 들어 있으니 <b>1부·단면</b>으로 인쇄하세요.' : which === 'forms' ? '쪽 번호는 [계약서·신고서·서약서] PDF 기준입니다. <b>1부·단면</b>으로 인쇄하세요.' : ''}
@@ -4979,7 +5042,7 @@ function guideThenDownload(info, app, which) {
   const root = document.querySelector('#ag');
   (async () => {
     try {
-      const [S, bytes, V] = await Promise.all([guideSlides(info, app, which), buildPdfBytes(which, info, app), import('./viewer.js?v=9a692bf')]);
+      const [S, bytes, V] = await Promise.all([guideSlides(info, app, which), buildPdfBytes(which, info, app), import('./viewer.js?v=b4cca45')]);
       const doc = await V.loadPdfBytes(bytes);
       const seal = info.corp_type === '법인' ? '법인인감' : '대표자 인감';
       root.innerHTML = `<div class="ag-key"><span><b>${seal}</b> 인감증명서와 같은 도장</span><span><b>계인</b> 2부 첫 장을 맞댄 경계에 반씩</span><span><b>간인</b> 쪽과 쪽 경계에 반씩</span></div>
@@ -5194,7 +5257,7 @@ async function previewInfo(info, app) {
   });
   observer.observe(document.body, { childList: true });
   try {
-    const [bytes, V, [count]] = await Promise.all([buildPdfBytes('all', info, app), import('./viewer.js?v=9a692bf'), printCounts(info, app)]);
+    const [bytes, V, [count]] = await Promise.all([buildPdfBytes('all', info, app), import('./viewer.js?v=b4cca45'), printCounts(info, app)]);
     if (!wrap.isConnected) return;
     doc = await V.loadPdfBytes(bytes);
     if (!wrap.isConnected) return doc.destroy();
@@ -5312,7 +5375,10 @@ async function viewOnboard(main) {
   if (error) throw error;
   if (!app) {
     const r = await sb.from('onboard_apps').insert({ user_id: me.id, company_name: me.requested_name || '', phone: me.phone || '', email: me.email || '' }).select('*').single();
-    if (r.error) throw r.error; app = r.data;
+    // 첫 접속 때 화면이 겹쳐 그려져 다른 쪽이 먼저 만들었으면(23505) 그 신청서를 씀
+    if (r.error?.code === '23505') ({ data: app, error } = await sb.from('onboard_apps').select('*').eq('user_id', me.id).single());
+    else ({ data: app, error } = r);
+    if (error) throw error;
   }
   const { types, docs, files } = await loadOnboard(app.id);
   const editable = ['draft', 'revise'].includes(app.status);
@@ -5328,7 +5394,7 @@ async function viewOnboard(main) {
   const ready = req.filter((x) => x.done).length;
   const canSubmit = editable && !!me.sales_manager_id && ready === req.length;
   const banner = {
-    draft: app._reopened ? ['warn', `<b>수정 중입니다.</b> 고칠 부분을 고친 뒤 아래 <b>[본사에 제출]</b>을 다시 눌러 주세요.${app.hq_note ? `<div class="ob-note">${esc(app.hq_note)}</div>` : ''}`] : ['info', '① 기본 정보 입력 → ② 결격사유 확인 → ③ 서류 출력·날인 → ④ 사본 올리기 → ⑤ 원본 우편 발송 순서로 진행한 뒤 <b>제출</b>을 눌러 주세요. 입력한 내용은 자동으로 보관됩니다.'],
+    draft: app._reopened ? ['warn', `<b>수정 중입니다.</b> 고칠 부분을 고친 뒤 아래 <b>[본사에 제출]</b>을 다시 눌러 주세요.${app.hq_note ? `<div class="ob-note">${esc(app.hq_note)}</div>` : ''}`] : ['info', '① 기본 정보 입력 → ② 결격사유 확인 → ③ 서류 출력·날인 → ④ 사본 올리기 → ⑤ 원본 우편 발송 순서로 진행한 뒤 <b>제출</b>을 눌러 주세요. 저장한 내용은 다음에 들어와도 남아 있습니다.'],
     revise: ['warn', `<b>본사에서 보완을 요청했습니다.</b>${app.hq_note ? `<div class="ob-note">${esc(app.hq_note)}</div>` : ''}표시된 서류를 고친 뒤 다시 제출해 주세요.`],
     submitted: ['ok', '제출이 완료됐습니다. <b>본사에서 서류와 우편 원본을 확인</b>하고 있습니다. 보완이 필요하면 이 화면에 안내됩니다.'],
     approved: ['ok', '서류 검토가 끝났습니다. <b>대리점 코드 발급</b>을 기다리고 있습니다. 코드가 나오면 파트너센터의 모든 메뉴를 이용할 수 있습니다.'],
@@ -5386,7 +5452,7 @@ async function viewOnboard(main) {
         ${editable ? `<button class="btn small ${S.mail.done ? '' : 'primary'}" data-mail>${S.mail.done ? '발송 정보 수정' : '발송했어요'}</button>` : fixBtn('mail')}`)}
     </div>
 
-    ${editable ? `<div class="ob-submit"><div>${canSubmit ? '필수 단계가 모두 끝났습니다.' : `필수 단계 ${req.length - ready}개가 남았습니다: ${req.filter((x) => !x.done).map((x) => esc(x.t.title)).join(', ')}`}</div>
+    ${editable ? `<div class="ob-submit"><div>${canSubmit ? '필수 단계가 모두 끝났습니다.' : ready === req.length ? '필수 단계는 모두 끝났습니다. 본사 담당자가 배정되면 새로고침한 뒤 제출해 주세요.' : `필수 단계 ${req.length - ready}개가 남았습니다: ${req.filter((x) => !x.done).map((x) => esc(x.t.title)).join(', ')}`}</div>
       <button class="btn primary" id="obSubmit" ${canSubmit ? '' : 'disabled'}>${app.status === 'revise' ? '보완 후 다시 제출' : '본사에 제출'}</button></div>` : ''}`;
 
   bindDownloads(main);
@@ -5444,8 +5510,10 @@ async function viewOnboard(main) {
     try { await printCounts(info, app, true); }
     catch (err) { return fail(err); }
     finally { sub.disabled = false; }
+    const rev = states.filter((x) => x.hq === 'revise');
+    if (rev.length && !confirm(`아직 '보완 필요'인 서류가 있습니다: ${rev.map((x) => x.t.title).join(', ')}\n고치지 않고 그대로 제출할까요?`)) return;
     if (yes && !confirm('결격사유 확인에 "예" 항목이 있습니다. 그래도 제출할까요?')) return;
-    if (!confirm('본사에 제출할까요? 제출 후에는 본사 검토가 끝날 때까지 수정할 수 없습니다.')) return;
+    if (!confirm('본사에 제출할까요? 제출 뒤에 고치려면 [수정하기]를 누르고, 고친 뒤 다시 제출해야 합니다.')) return;
     const { error: e } = await sb.from('onboard_apps').update({ status: 'submitted' }).eq('id', app.id);
     if (e) return fail(e); toast('제출했습니다.'); render();
   };
@@ -5615,13 +5683,13 @@ async function viewOnboardDetail(main) {
     const acc = person, to = acc?.email || app.email || '';
     modal('대리점에 보완 요청', `<p class="hint">대리점이 다시 서류를 고쳐 제출할 수 있게 됩니다. 서류별 보완 사유도 함께 표시됩니다.</p>
     <label class="field"><span>전체 안내 <small>(선택)</small></span><textarea name="note" rows="3">${esc(app.hq_note || '')}</textarea></label>
-    ${to ? `<label class="ob-mailchk"><input type="checkbox" name="mail" checked> 가입 메일 <b>${esc(to)}</b>로 보완 요청 메일 보내기 <small class="muted">(메일 프로그램에 내용이 채워져 열립니다)</small></label>` : '<p class="hint">가입 메일 주소가 없어 메일은 보낼 수 없습니다.</p>'}`,
+    ${to ? `<label class="ob-mailchk"><input type="checkbox" name="mail" checked> <span>가입 메일 <b>${esc(to)}</b>로 보완 요청 메일 보내기 <small class="muted">(메일 프로그램에 내용이 채워져 열립니다)</small></span></label>` : '<p class="hint">가입 메일 주소가 없어 메일은 보낼 수 없습니다.</p>'}`,
     async (v, f) => {
       const { error: e } = await sb.from('onboard_apps').update({ status: 'revise', hq_note: v.note.trim() }).eq('id', app.id); if (e) throw e;
       if (to && f.querySelector('[name=mail]')?.checked) {
         const fixes = states.filter((x) => x.hq === 'revise').map((x) => `- ${x.t.title}${x.doc?.revise_note ? `: ${x.doc.revise_note}` : ''}`);
         const who = app.ceo_name || acc?.contact_name || '';
-        const bodyTxt = [`${app.company_name || ''} ${who ? `${who} 대표님` : ''}, 안녕하세요.`.trim(), '한국정보통신(KICC) 채널영업2팀입니다.', '',
+        const bodyTxt = [`${app.company_name || ''} ${who ? `${who} 대표님` : ''}, 안녕하세요.`.trim(), `한국정보통신(KICC)${me.contact_name ? ` ${me.contact_name}` : ''}입니다.`, '',
           '제출해 주신 대리점 개설 서류에 보완이 필요한 부분이 있어 안내드립니다.', '',
           ...(fixes.length ? ['[보완할 서류]', ...fixes, ''] : []), ...(v.note.trim() ? ['[안내 사항]', v.note.trim(), ''] : []),
           'KICC 파트너센터에 로그인하신 뒤 [개설 신청] 화면에서 수정해 다시 제출해 주세요.', location.origin + location.pathname, '',
@@ -5769,7 +5837,7 @@ function ctFindSignSpots(pages, agName) {
 
 // PDF 쪽들을 그리고(날인 위치 표시) 클릭 처리
 async function ctRenderPages(box, bytes, marks, { onPageClick, onMarkClick, sealUrl } = {}) {
-  const V = await import('./viewer.js?v=9a692bf');
+  const V = await import('./viewer.js?v=b4cca45');
   const doc = await V.loadPdfBytes(bytes.slice());
   box.innerHTML = '';
   const width = Math.min(760, box.clientWidth || 760);
@@ -5911,7 +5979,7 @@ async function ctEditView(main) {
   };
   const findSign = async (auto) => {
     if (!bytes) return toast('계약서 PDF를 먼저 선택하세요.', true);
-    const V = await import('./viewer.js?v=9a692bf');
+    const V = await import('./viewer.js?v=b4cca45');
     const code = c?.agency_code || f.querySelector('[name=agency_code]')?.value;
     const r = ctFindSignSpots(await V.pdfTextItems(await V.loadPdfBytes(bytes.slice())), code ? agencyName(code) : '');
     if (!r.mine.length) return toast(auto ? '서명란 “(인)”을 자동으로 찾지 못했습니다. 문서에서 도장 자리를 직접 눌러 주세요.' : '서명란 “(인)”을 찾지 못했습니다. 문서에서 직접 눌러 지정해 주세요.', true);
