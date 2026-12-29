@@ -20,7 +20,10 @@ async function photo(file) {
 }
 
 export async function showProducts(main, { sb, esc, liveSearch, user }) {
-  const { data: profile, error } = await sb.from('profiles').select('id,role,status').eq('id', user).single();
+  const [{ data: profile, error }, { openTrial }] = await Promise.all([
+    sb.from('profiles').select('id,role,status').eq('id', user).single(),
+    import('./easypos-web.js?v=ca93fb9'),
+  ]);
   if (error || !main.isConnected || profile?.id !== user || profile.role !== 'admin' || profile.status !== 'approved') return;
   const production = location.origin === 'https://kiccpartner.ssokpos.com' ||
     (location.origin === 'https://hoyskinw-hub.github.io' && location.pathname.startsWith('/kicc-partner/'));
@@ -28,7 +31,6 @@ export async function showProducts(main, { sb, esc, liveSearch, user }) {
     main.innerHTML = '<a class="btn primary" href="https://kiccpartner.ssokpos.com/?go=easypos">파트너스에서 이지포스 상품등록 열기</a>';
     return;
   }
-  const { openTrial } = await import('./easypos-web.js?v=3e0adec');
   if (main.isConnected) return openTrial(main, {sb, user, esc, liveSearch, photo,
     endpoint: production ? 'https://erp.ssokpos.com/partner-easypos' : location.origin + '/trial'});
 }

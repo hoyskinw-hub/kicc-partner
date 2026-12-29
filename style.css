@@ -1474,14 +1474,99 @@ mark { background: #fff1a8; color: inherit; border-radius: 3px; padding: 0 1px; 
 @media (max-width: 640px) { .md { font-size: 14.5px; } .md h3 { font-size: 16px; } }
 
 /* 사용자 활동 (총관리자) */
-.ua-wrap.with { display: grid; grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 14px; align-items: start; }
-.ua-tbl tbody tr { cursor: pointer; }
-.ua-tbl tbody tr.on td { background: #e8f3ff; }
-.ua-detail { padding: 14px 16px; position: sticky; top: 10px; max-height: 80vh; overflow: auto; }
-.ua-dh { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; padding-bottom: 10px; border-bottom: 1px solid var(--line); margin-bottom: 8px; }
-.ua-ev { display: flex; gap: 10px; padding: 6px 0; border-bottom: 1px dashed #edf0f5; font-size: 13.5px; line-height: 1.5; }
-.ua-t { flex: none; color: var(--muted); font-variant-numeric: tabular-nums; width: 88px; }
-@media (max-width: 900px) { .ua-wrap.with { grid-template-columns: 1fr; } .ua-detail { position: static; max-height: none; } }
+.ua-view { --ua-blue:#195bc7; font-variant-numeric:tabular-nums; }
+.ua-header,.ua-period,.ua-groups,.ua-summary>div,.screen-times>div {display:flex; align-items:center; justify-content:space-between; gap:5px}
+.ua-header h2 {font-size:23px; margin:0; letter-spacing:-.04em}
+.ua-period {padding:3px; border-radius:12px; background:#e5e9ef; gap:1px}
+.ua-view button {border:none; color:#4e5968; background:transparent; font:inherit; cursor:pointer}
+.ua-period button,.ua-groups button {min-width:0; padding:0 12px; min-height:36px; font-size:14px; font-weight:600; border-radius:9px}
+.ua-period [aria-pressed=true] {background:white; color:var(--ua-blue); box-shadow:0 1px 3px #142d5314}
+.ua-summary {display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); margin:14px 0 18px; background:white; border-radius:15px; border:1px solid var(--line); padding:15px 0; row-gap:12px}
+.ua-summary>div {padding:0 16px; color:#536174; font-size:14px; font-weight:500; border-left:1px solid var(--line); flex-wrap:wrap}
+.ua-summary>div:first-child {border:0}
+.ua-summary b {font-size:18px; color:var(--ink)}
+.ua-summary>div:nth-child(2) b {color:var(--ua-blue)}
+.ua-controls {display:grid; align-items:center; grid-template-columns:auto minmax(0,1fr) auto auto; gap:8px}
+.ua-groups button {background:white; border:1px solid var(--line); min-height:41px; border-radius:20px}
+.ua-groups button.on {color:white; background:#192333; border-color:#192333}
+.ua-groups b {margin-left:3px; color:var(--ua-blue)}
+.ua-groups .on b {color:#bed8ff}
+.ua-controls :is(input,select) {min-width:0; width:100%; border:1px solid #d7dde6; border-radius:11px; min-height:42px; background:white; color:#344154; font-size:14px; padding:8px 10px}
+.ua-total,.ua-help {font-size:14px; line-height:1.5; margin:14px 0 9px}
+.ua-total {float:left}
+.ua-help {text-align:right; color:#526276}
+.ua-help summary,.screen-times summary {cursor:pointer; color:var(--ua-blue)}
+.ua-help p {clear:both; padding-top:6px; text-align:left; margin:4px 0; font-size:13px}
+.ua-list {clear:both; background:white; border:1px solid var(--line); border-radius:15px; overflow:clip}
+.ua-tbl {width:100%; table-layout:fixed; font-size:14px; border-collapse:collapse; overflow-wrap:anywhere}
+.ua-tbl th {padding:12px 8px}
+.ua-tbl th:first-child {width:25%}
+.ua-tbl th:nth-child(3) {width:24%}
+.ua-tbl th:nth-child(4) {width:17%}
+.ua-tbl td {padding:12px 8px; white-space:normal}
+.ua-tbl :is(th,td):first-child {padding-left:14px}
+.ua-tbl [data-uau] {cursor:pointer}
+.ua-tbl [data-uau]:is(.on,:hover) {background:#f1f7ff}
+.ua-tbl .ua-name button {padding:0; font-size:16px; font-weight:750; text-align:left; color:var(--ink); overflow-wrap:anywhere}
+.ua-name small {font-size:12px; font-weight:500; color:#536174; white-space:nowrap}
+.ua-name .small {font-size:12px}
+.ua-count b {color:var(--ua-blue)}
+.ua-tbl [data-uau] td>span:not(.ua-dot) {display:none}
+.ua-dot {display:inline-block; vertical-align:middle; background:#aeb7c2; width:7px; height:7px; margin-right:5px; border-radius:50%}
+.ua-dot.hot {background:#0a9a70}
+.ua-dot.warm {background:#e7a310}
+.ua-dot.cold {background:#da5656}
+.ua-tbl .ua-expanded td {padding:0}
+.ua-detail {padding:14px 16px; font-size:14px; background:#f8faff}
+.ua-dh,.ua-ev {display:flex; gap:10px; line-height:1.5; padding:6px 0; border-bottom:1px solid var(--line)}
+.ua-dh {justify-content:space-between; align-items:flex-start; margin-bottom:5px}
+.ua-ev {border-bottom-style:dashed}
+.ua-dh button,.ua-t {flex:none; color:var(--muted)}
+.ua-t {font-size:13px}
+.screen-times {font-size:14px; margin:12px 0}
+.screen-times>div {border-top:1px solid var(--line); padding:7px 0}
+@media (max-width:920px) {
+  .ua-summary {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .ua-summary>div:nth-child(odd) {border:0}
+  .ua-controls {grid-template-columns:repeat(2,minmax(0,1fr))}
+  .ua-groups {display:grid; grid-template-columns:repeat(3,minmax(0,1fr))}
+}
+@media (max-width:800px) {
+  .ua-header h2 {font-size:20px}
+  .ua-summary {margin:10px 0 14px; padding:12px 0; row-gap:8px}
+  .ua-summary>div {padding:0 12px; font-size:13px}
+  .ua-summary b {font-size:16px}
+  .ua-groups button,.ua-period button {padding:0 7px}
+  .ua-groups,.ua-controls input {grid-column:1/-1}
+  .ua-controls input {font-size:16px}
+  .ua-controls select {padding:6px; font-size:14px}
+  .ua-total,.ua-help {font-size:13px}
+  .ua-tbl,.ua-tbl tbody,.ua-tbl .ua-expanded,.ua-tbl .ua-expanded td,.ua-tbl .empty {display:block; width:100%}
+  .ua-tbl thead,.ua-name .small {display:none}
+  .ua-tbl [data-uau] {display:grid; grid-template-columns:minmax(0,1fr) auto auto; grid-template-areas:'name count count' 'agency count count' 'seen notice library'; padding:14px; align-items:center; gap:4px 14px; border-bottom:1px solid var(--line)}
+  .ua-tbl tr:last-child {border-bottom:none}
+  .ua-tbl tr[data-uau] td {min-width:0; padding:0; border:0; line-height:1.45}
+  .ua-name {grid-area:name}
+  .ua-tbl .ua-name button {font-size:16px}
+  .ua-count {grid-area:count; text-align:right; align-self:start}
+  .ua-count b {display:block; font-size:19px; line-height:1.3}
+  .ua-ag {grid-area:agency; color:#485466; font-size:14px}
+  .ua-last {grid-area:seen; color:#536174}
+  .ua-n {grid-area:notice}
+  .ua-l {grid-area:library}
+  .ua-tbl :is(.ua-last,.ua-n,.ua-l) {margin-top:5px; font-size:13px}
+  .ua-tbl tr[data-uau] td>span:not(.ua-dot) {display:inline; color:#536174; font-size:13px}
+  .ua-tbl tr[data-uau] .ua-count>span {font-size:12px}
+  .ua-tbl .ua-expanded td {padding:0}
+  .ua-detail {padding:8px 12px}
+}
+@media (max-width:365px) {
+  .ua-summary>div {padding:0 7px; font-size:12px}
+  .ua-summary b {font-size:15px}
+  .ua-tbl [data-uau] {padding:12px; column-gap:9px}
+  .ua-groups button,.ua-period button {font-size:13px; padding:0 5px}
+}
+
 
 /* ---------- 자료실 목록: 넓은 카드 (표지 · 요약 · 종류/파일 · 바로 보기/받기) ---------- */
 .prows { display: flex; flex-direction: column; gap: 10px; margin-bottom: 18px; }

@@ -1,5 +1,3 @@
-import RFB from './vendor/novnc/core/rfb.js';
-
 export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoint, many:batches = false}) {
   main.innerHTML = `<section class="ep-web">
     <header class="ep-top"><h2>이지포스 상품등록</h2>
@@ -181,7 +179,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     welcome.hidden = many;
     batch.hidden = !many;
     if (many) {
-      const {openBatch} = await import('./easypos-batch.js?v=3e0adec');
+      const {openBatch} = await import('./easypos-batch.js?v=ca93fb9');
       if (many && root.isConnected) openBatch(batch, {sb, user, esc, liveSearch, photo, request, signIn, tell});
     } else batch.replaceChildren();
   }
@@ -277,9 +275,14 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     keyboard.value = '';
   });
   // One connection for both ways of signing in. It opens while the operator is still typing.
+  // 로그인 화면부터 표시한다. 연결 모듈을 준비하기 전에는 서버 세션을 점유하지 않는다.
+  const viewer = import('./vendor/novnc/core/rfb.js');
+  viewer.catch(() => {}); // 실제 실패 안내는 연결을 요청할 때 표시
   function connect() {
     if (opening) return opening;
     const mine = opening = (async () => {
+      const {default:RFB} = await viewer;
+      if (opening !== mine || !root.isConnected) throw Error();
       const result = await request({op:'start'});
       if (opening !== mine || !root.isConnected) throw Error();
       if (!result.ok) throw Error(result.status);
