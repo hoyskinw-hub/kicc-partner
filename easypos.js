@@ -19,12 +19,20 @@ async function photo(file) {
   } finally { img.close(); }
 }
 
-export async function showProducts(main, { sb, esc, liveSearch, user }) {
+export async function showProducts(main, { sb, esc, liveSearch, user, ready }) {
+  const start = performance.now();
+  let profileMs, filesMs;
   const [{ data: profile, error }, { openTrial }] = await Promise.all([
-    sb.from('profiles').select('id,role,status').eq('id', user).single(),
-    import('./easypos-web.js?v=0184706'),
+    sb.from('profiles').select('id,role,status').eq('id', user).single()
+      .then(result => { profileMs = performance.now() - start; return result; }),
+    import('./easypos-web.js?v=3c0d91e').then(module => { filesMs = performance.now() - start; return module; }),
   ]);
-  if (error || !main.isConnected || profile?.id !== user || profile.role !== 'admin' || profile.status !== 'approved') return;
+  if (!main.isConnected) return;
+  if (error || profile?.id !== user || profile.role !== 'admin' || profile.status !== 'approved') {
+    main.textContent = '총관리자 권한을 확인하지 못했습니다. 다시 접속해 주세요.';
+    return;
+  }
+  ready?.(filesMs, profileMs);
   const production = location.origin === 'https://kiccpartner.ssokpos.com' ||
     (location.origin === 'https://hoyskinw-hub.github.io' && location.pathname.startsWith('/kicc-partner/'));
   if (!production && !document.documentElement.hasAttribute('data-ep-trial')) {

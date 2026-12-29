@@ -185,7 +185,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     welcome.hidden = many;
     batch.hidden = !many;
     if (many) {
-      const {openBatch} = await import('./easypos-batch.js?v=0184706');
+      const {openBatch} = await import('./easypos-batch.js?v=3c0d91e');
       if (many && root.isConnected) openBatch(batch, {sb, user, esc, liveSearch, photo, request, signIn, tell});
     } else batch.replaceChildren();
   }
@@ -281,12 +281,16 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     keyboard.value = '';
   });
   // 모듈은 미리 준비하되 로그인 제출 또는 공식 화면 요청 때만 서버 자리를 연다.
-  const viewer = import('./vendor/novnc/core/rfb.js');
-  viewer.catch(() => {}); // 실제 실패 안내는 연결을 요청할 때 표시
+  // 로그인 양식의 첫 표시와 원격 라이브러리의 초기화를 분리한다.
+  // 입력 중에 정적 파일만 준비한다. 화면 전송과 서버 세션은 connect()에서만 시작한다.
+  let viewer;
+  const loadViewer = () => viewer ||= import('./vendor/novnc/bundle-v1/rfb.js')
+    .catch(() => import('./vendor/novnc/core/rfb.js'));
+  login.addEventListener('focusin', () => { loadViewer().catch(() => {}); }, {once:true});
   function connect() {
     if (opening) return opening;
     const mine = opening = (async () => {
-      const {default:RFB} = await viewer;
+      const {default:RFB} = await loadViewer();
       if (opening !== mine || !root.isConnected) throw Error();
       const result = await request({op:'start'});
       if (opening !== mine || !root.isConnected) throw Error();

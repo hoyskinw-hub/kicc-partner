@@ -1,11 +1,11 @@
 import { createClient } from './vendor/supabase.js';   // 외부 CDN 대신 사이트에 둔 사본 (보안: 공급망)
 import { marked } from './vendor/marked.js';
 import DOMPurify from './vendor/purify.js';
-import { renderWorkbook, renderPdfThumb, loadPdfBytes, pdfTextItems } from './viewer.js?v=0184706';
-import { startGuide } from './start.js?v=0184706';
-import { installGate, installHelp, canInstall } from './install.js?v=0184706';
-import { bindDaily } from './connect-daily.js?v=0184706';
-import { createPreviewDaily } from './connect-preview.js?v=0184706';
+import { renderWorkbook, renderPdfThumb, loadPdfBytes, pdfTextItems } from './viewer.js?v=3c0d91e';
+import { startGuide } from './start.js?v=3c0d91e';
+import { installGate, installHelp, canInstall } from './install.js?v=3c0d91e';
+import { bindDaily } from './connect-daily.js?v=3c0d91e';
+import { createPreviewDaily } from './connect-preview.js?v=3c0d91e';
 
 const cfg = window.PORTAL_CONFIG || {};
 
@@ -40,7 +40,7 @@ const st = { ...ST0 };
 // 로그인/로그아웃 때 보던 화면을 모두 지우고 첫 화면(공지사항)부터
 function resetAll() {
   renderSeq++;
-  screenTimes.clear(); clearLists(); bustBadges(); libIdx = libIdxFor = null; libIdxAt = 0;
+  screenTimes.clear(); easyposTimes = null; clearLists(); bustBadges(); libIdx = libIdxFor = null; libIdxAt = 0;
   urlCache.clear(); wbCache.clear(); issueCache = nvCache = null; policyCache = undefined;
   for (const k of Object.keys(st)) if (!(k in ST0)) delete st[k];
   Object.assign(st, ST0); booted = false; me = null; visitPing = null;
@@ -227,6 +227,10 @@ async function boot() {
   await installGate(app, false);
   // 승인 완료한 본사의 첫 홈은 대리점 목록·알림과 함께 조회한다. 대리점은 메뉴 검사 후에만 요청한다.
   const identity = me;
+  // 승인된 총관리자만 두 화면 모듈을 병렬 준비한다. 계정 조회·원격 연결·매장 요청은 하지 않는다.
+  if (!booted && isSuper() && me.status === 'approved') {
+    Promise.all([import('./easypos.js?v=3c0d91e'), import('./easypos-web.js?v=3c0d91e')]).catch(() => {});
+  }
   const preloaded = !booted && isAdmin() && !location.search && !document.documentElement.hasAttribute('data-ep-trial')
     ? homeData() : null;
   preloaded?.catch(() => {}); // 계정 전환으로 렌더링을 건너뛰어도 처리. 정상 경로는 viewHome이 오류를 표시한다.
@@ -697,12 +701,14 @@ async function loadBadges() {
 
 // 이 창에서 실제로 연 총관리자 메뉴의 렌더링 시간만 기록. 사용자 정보·검색어·서버 전송 없음.
 const screenTimes = new Map();
+let easyposTimes = null;
 function timingSummary() {
   const mode = matchMedia('(display-mode: standalone)').matches || navigator.standalone ? '설치 앱' : '웹';
   const rows = [...screenTimes].sort((a,b) => b[1] - a[1]);
   return `<details class="screen-times"><summary>화면별 로딩 시간 · ${mode}</summary>
     <p class="hint">이 창에서 마지막으로 메뉴를 열고 본문이 표시될 때까지 잰 시간입니다. 로그인, 앱 시작, 첨부파일과 외부 연결 시간은 제외합니다. 새로고침하면 초기화됩니다.</p>
-    ${rows.map(([l,t]) => `<div><span>${esc(l)}</span><b>${(t/1000).toFixed(2)}초</b></div>`).join('') || '메뉴를 연 뒤 확인해 주세요.'}</details>`;
+    ${rows.map(([l,t]) => `<div><span>${esc(l)}</span><b>${(t/1000).toFixed(2)}초</b></div>`).join('') || '메뉴를 연 뒤 확인해 주세요.'}
+    ${easyposTimes ? `<p class="hint">이지포스 진입 중 화면 파일 대기 ${(easyposTimes.files/1000).toFixed(2)}초 · 권한 확인 ${(easyposTimes.profile/1000).toFixed(2)}초<br>일부 구간은 동시에 진행됩니다.</p>` : ''}</details>`;
 }
 
 // 본사에서 숫자 갱신을 기다리느라 본문까지 늦어지지 않도록 따로 반영한다.
@@ -889,9 +895,13 @@ async function render(initialBadges, measure = false, preloaded = null) {
     if (st.tab === 'order') return isAdmin() ? viewHome(main, badges) : await viewOrder(main);
     if (st.tab === 'orders') return isAdmin() ? await viewOrdersAdmin(main) : viewHome(main, badges);
     if (st.tab === 'easypos' && isSuper() && me.status === 'approved') {
-      const { showProducts } = await import('./easypos.js?v=0184706');
-      if (!main.isConnected || !isSuper() || st.tab !== 'easypos') return;
-      return await showProducts(main, { sb, esc, liveSearch, user: me.id });
+      const loading = performance.now();
+      const {showProducts} = await import('./easypos.js?v=3c0d91e');
+      if (seq !== renderSeq || !main.isConnected || me !== identity || !isSuper() || st.tab !== 'easypos') return;
+      const first = performance.now() - loading;
+      return await showProducts(main, { sb, esc, liveSearch, user: me.id, ready: (files, profile) => {
+        if (seq === renderSeq && me === identity && label) easyposTimes = {files:first+files, profile};
+      }});
     }
     if (st.tab === 'settle') return isAdmin() ? await viewSettleAdmin(main) : me?.role === 'agency' ? await viewSettle(main) : viewHome(main, badges);
   } catch (e) {
@@ -3700,7 +3710,7 @@ async function naverAdminView(el) {
   const takeDed = async (file) => {
     const pv = el.querySelector('#nsPrev'); pv.innerHTML = '<p class="muted">지급차감 엑셀 읽는 중… (20MB 파일은 30초 정도 걸립니다)</p>';
     try {
-      const [X, { parseNaverDed, saveNaverDed, dedCutoff, splitNaverDed, uploadDedSplit }] = await Promise.all([loadXLSX(), import('./naver-ded.js?v=0184706')]);
+      const [X, { parseNaverDed, saveNaverDed, dedCutoff, splitNaverDed, uploadDedSplit }] = await Promise.all([loadXLSX(), import('./naver-ded.js?v=3c0d91e')]);
       const buf = await file.arrayBuffer();
       const P = parseNaverDed(X, buf, dedCutoff(file.name, todayStr()));   // 파일 이름 날짜(…_20261224_…)까지는 확정으로 봄
       const has = new Set(months.map((m) => m.month)), dF = (d) => d.slice(2).replace(/-/g, '.');
@@ -3733,7 +3743,7 @@ async function naverAdminView(el) {
   const take = async (file) => {
     const pv = el.querySelector('#nsPrev'); pv.innerHTML = '<p class="muted">엑셀 읽는 중… (큰 파일은 10초 정도 걸립니다)</p>';
     try {
-      const [X, { parseNaverSettle }] = await Promise.all([loadXLSX(), import('./naver-settle.js?v=0184706')]);
+      const [X, { parseNaverSettle }] = await Promise.all([loadXLSX(), import('./naver-settle.js?v=3c0d91e')]);
       const P = parseNaverSettle(X, await file.arrayBuffer()), A = Object.values(P.agencies);
       const S = (k) => A.reduce((a, x) => a + (x[k] || 0), 0), old = months.find((m) => m.month === P.month);
       pv.innerHTML = `<div class="ns-pv"><b>${P.month}</b> (${esc(P.period)}) · 대리점 ${A.length}곳 · 가맹점 상세 ${nW(P.detail.length)}건
@@ -5136,7 +5146,7 @@ let pdfLibs = null;
 async function pdfKit() {
   if (!pdfLibs) {
     const [pl, fk, pf, df, font] = await Promise.all([import('./vendor/pdf-lib.js'), import('./vendor/fontkit.js'),
-      import('./pdffill.js?v=print2'), import('./docfill.js?v=0184706'), fetch('fonts/kr.ttf').then((r) => r.arrayBuffer())]);
+      import('./pdffill.js?v=print2'), import('./docfill.js?v=3c0d91e'), fetch('fonts/kr.ttf').then((r) => r.arrayBuffer())]);
     pdfLibs = { lib: { PDFDocument: pl.PDFDocument, rgb: pl.rgb, fontkit: fk.default }, ...pf, docData: df.docData, font };
   }
   return pdfLibs;
@@ -5291,7 +5301,7 @@ function guideThenDownload(info, app, which) {
   const root = document.querySelector('#ag');
   (async () => {
     try {
-      const [S, bytes, V] = await Promise.all([guideSlides(info, app, which), buildPdfBytes(which, info, app), import('./viewer.js?v=0184706')]);
+      const [S, bytes, V] = await Promise.all([guideSlides(info, app, which), buildPdfBytes(which, info, app), import('./viewer.js?v=3c0d91e')]);
       const doc = await V.loadPdfBytes(bytes);
       const seal = info.corp_type === '법인' ? '법인인감' : '대표자 인감';
       root.innerHTML = `<div class="ag-key"><span><b>${seal}</b> 인감증명서와 같은 도장</span><span><b>계인</b> 2부 첫 장을 맞댄 경계에 반씩</span><span><b>간인</b> 쪽과 쪽 경계에 반씩</span></div>
@@ -5506,7 +5516,7 @@ async function previewInfo(info, app) {
   });
   observer.observe(document.body, { childList: true });
   try {
-    const [bytes, V, [count]] = await Promise.all([buildPdfBytes('all', info, app), import('./viewer.js?v=0184706'), printCounts(info, app)]);
+    const [bytes, V, [count]] = await Promise.all([buildPdfBytes('all', info, app), import('./viewer.js?v=3c0d91e'), printCounts(info, app)]);
     if (!wrap.isConnected) return;
     doc = await V.loadPdfBytes(bytes);
     if (!wrap.isConnected) return doc.destroy();
@@ -6109,7 +6119,7 @@ function ctFindSignSpots(pages, agName) {
 
 // PDF 쪽들을 그리고(날인 위치 표시) 클릭 처리
 async function ctRenderPages(box, bytes, marks, { onPageClick, onMarkClick, sealUrl } = {}) {
-  const V = await import('./viewer.js?v=0184706');
+  const V = await import('./viewer.js?v=3c0d91e');
   const doc = await V.loadPdfBytes(bytes.slice());
   box.innerHTML = '';
   const width = Math.min(760, box.clientWidth || 760);
@@ -6251,7 +6261,7 @@ async function ctEditView(main) {
   };
   const findSign = async (auto) => {
     if (!bytes) return toast('계약서 PDF를 먼저 선택하세요.', true);
-    const V = await import('./viewer.js?v=0184706');
+    const V = await import('./viewer.js?v=3c0d91e');
     const code = c?.agency_code || f.querySelector('[name=agency_code]')?.value;
     const r = ctFindSignSpots(await V.pdfTextItems(await V.loadPdfBytes(bytes.slice())), code ? agencyName(code) : '');
     if (!r.mine.length) return toast(auto ? '서명란 “(인)”을 자동으로 찾지 못했습니다. 문서에서 도장 자리를 직접 눌러 주세요.' : '서명란 “(인)”을 찾지 못했습니다. 문서에서 직접 눌러 지정해 주세요.', true);
