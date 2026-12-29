@@ -2481,3 +2481,24 @@ body { word-break: keep-all; overflow-wrap: break-word; }
 @media screen and (prefers-reduced-motion:no-preference) {
   .sg-body > * { animation:sg-enter .18s ease-out; }
 }
+
+/* 이지포스 한 상품씩 등록 · 등록 전 확인 */
+.ep-web [data-product] .field { min-width:0; margin:0 0 14px; }
+.ep-web [data-product] .ep-extra { margin-top:6px; }
+.ep-web [data-product] .ep-file { min-height:56px; }
+.ep-web [data-product] .ep-chips .btn { padding:6px 12px; overflow-wrap:anywhere; max-width:100%; }
+.ep-web [data-product] > [data-save] { margin-top:10px; }
+.ep-web [data-product] > [data-feedback]:empty, .ep-web [data-photo-note]:empty { display:none; }
+.ep-web [data-feedback], .ep-web [data-photo-note] { color:#16498b; margin-top:8px; font-size:14px; }
+.ep-web [data-feedback][data-state=error], .ep-web [data-photo-note] { color:#983409; }
+.ep-web .ep-review { display:grid; gap:3px; padding:12px 14px; border:1px solid #c9dbf4; border-radius:12px; background:#f5f9ff; }
+.ep-web .ep-review strong { font-size:15px; color:#193963; }
+.ep-web .ep-review span { font-size:14px; color:#435772; }
+@media (min-width:390px) and (max-width:799px) {
+  .ep-web .ep-details { display:grid; grid-template-columns:minmax(0,1.35fr) minmax(120px,1fr); column-gap:10px; }
+  .ep-web .ep-details .field:nth-child(n+3) { grid-column:1/-1; }
+}
+@media (min-width:800px) {
+  .ep-web [data-product] { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.1fr); column-gap:24px; align-items:start; }
+  .ep-web [data-product] .ep-position { grid-column:2; grid-row:1/6; }
+}
