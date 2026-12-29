@@ -1,11 +1,11 @@
 import { createClient } from './vendor/supabase.js';   // 외부 CDN 대신 사이트에 둔 사본 (보안: 공급망)
 import { marked } from './vendor/marked.js';
 import DOMPurify from './vendor/purify.js';
-import { renderWorkbook, renderPdfThumb, loadPdfBytes, pdfTextItems } from './viewer.js?v=3e0adec';
-import { startGuide } from './start.js?v=3e0adec';
-import { installGate, installHelp, canInstall } from './install.js?v=3e0adec';
-import { bindDaily } from './connect-daily.js?v=3e0adec';
-import { createPreviewDaily } from './connect-preview.js?v=3e0adec';
+import { renderWorkbook, renderPdfThumb, loadPdfBytes, pdfTextItems } from './viewer.js?v=ca93fb9';
+import { startGuide } from './start.js?v=ca93fb9';
+import { installGate, installHelp, canInstall } from './install.js?v=ca93fb9';
+import { bindDaily } from './connect-daily.js?v=ca93fb9';
+import { createPreviewDaily } from './connect-preview.js?v=ca93fb9';
 
 const cfg = window.PORTAL_CONFIG || {};
 
@@ -40,7 +40,7 @@ const st = { ...ST0 };
 // 로그인/로그아웃 때 보던 화면을 모두 지우고 첫 화면(공지사항)부터
 function resetAll() {
   renderSeq++;
-  clearLists(); bustBadges(); libIdx = libIdxFor = null; libIdxAt = 0;
+  screenTimes.clear(); clearLists(); bustBadges(); libIdx = libIdxFor = null; libIdxAt = 0;
   urlCache.clear(); wbCache.clear(); issueCache = nvCache = null; policyCache = undefined;
   for (const k of Object.keys(st)) if (!(k in ST0)) delete st[k];
   Object.assign(st, ST0); booted = false; me = null; visitPing = null;
@@ -225,8 +225,11 @@ async function boot() {
   if (INVITE_LANDING && new URLSearchParams(location.search).get('invite') === '1') return renderWelcome();   // 초대 링크로 처음 들어옴
   if (!isAdmin() && !(await ensurePrivacy(session.user))) return;
   await installGate(app, false);
-  // 승인·약관·설치 안내 이후 독립적인 두 조회를 겹친다. 신규 개설에는 두 조회 모두 필요 없다.
+  // 승인 완료한 본사의 첫 홈은 대리점 목록·알림과 함께 조회한다. 대리점은 메뉴 검사 후에만 요청한다.
   const identity = me;
+  const preloaded = !booted && isAdmin() && !location.search && !document.documentElement.hasAttribute('data-ep-trial')
+    ? homeData() : null;
+  preloaded?.catch(() => {}); // 계정 전환으로 렌더링을 건너뛰어도 처리. 정상 경로는 viewHome이 오류를 표시한다.
   const [{data:ag}, badges] = isProspect() ? [{data:[]}, {}] : await Promise.all([
     sb.from('agencies').select('*').order('code', {ascending:true}), loadBadges()
   ]);
@@ -235,7 +238,7 @@ async function boot() {
   if (!isAdmin()) st.agency = me.agency_code;
   else if (!st.agency) st.agency = agencies[0]?.code || null;
   if (!booted) { st.tab = document.documentElement.hasAttribute('data-ep-trial') && isSuper() ? 'easypos' : 'home'; booted = true; applyGo(); }
-  render(badges);
+  render(badges, true, preloaded);
   if (isAdmin()) pushRefresh();
 }
 
@@ -692,11 +695,47 @@ async function loadBadges() {
   return v;
 }
 
-async function render(initialBadges) {
+// 이 창에서 실제로 연 총관리자 메뉴의 렌더링 시간만 기록. 사용자 정보·검색어·서버 전송 없음.
+const screenTimes = new Map();
+function timingSummary() {
+  const mode = matchMedia('(display-mode: standalone)').matches || navigator.standalone ? '설치 앱' : '웹';
+  const rows = [...screenTimes].sort((a,b) => b[1] - a[1]);
+  return `<details class="screen-times"><summary>화면별 로딩 시간 · ${mode}</summary>
+    <p class="hint">이 창에서 마지막으로 메뉴를 열고 본문이 표시될 때까지 잰 시간입니다. 로그인, 앱 시작, 첨부파일과 외부 연결 시간은 제외합니다. 새로고침하면 초기화됩니다.</p>
+    ${rows.map(([l,t]) => `<div><span>${esc(l)}</span><b>${(t/1000).toFixed(2)}초</b></div>`).join('') || '메뉴를 연 뒤 확인해 주세요.'}</details>`;
+}
+
+// 본사에서 숫자 갱신을 기다리느라 본문까지 늦어지지 않도록 따로 반영한다.
+// 대리점은 메뉴 권한 검사 결과를 항상 먼저 기다린다.
+function updateHqCounts(badges) {
+  const counts = {inbox:badges.qCnt, users:badges.pendingCnt, onboarding:badges.obPending,
+    contracts:badges.ctCnt, orders:badges.orderNew};
+  const set = (el, n) => {
+    if (!el) return;
+    el.querySelector('.cnt')?.remove();
+    if (!n) return;
+    const badge = document.createElement('span');
+    badge.className = 'cnt'; badge.textContent = n;
+    el.insertBefore(badge, el.querySelector('.hq-caret'));
+  };
+  for (const [key,n] of Object.entries(counts)) {
+    app.querySelectorAll(`.hq-item[data-tab="${key}"]`).forEach(el => set(el, n));
+    const stat = app.querySelector(`.h-stat[data-go="${key}"] b`);
+    if (stat) stat.textContent = n;
+  }
+  app.querySelectorAll('.hq-grp').forEach(group => set(group.querySelector('h4'),
+    [...group.querySelectorAll('.hq-item')].reduce((n,b) => n + (counts[b.dataset.tab] || 0),0)));
+  set(app.querySelector('#hqBtn'), Object.values(counts).reduce((n,c) => n + c, 0));
+}
+
+async function render(initialBadges, measure = false, preloaded = null) {
+  const started = performance.now(), identity = me;
   const seq = ++renderSeq;
   syncHistory();
   recordVisit();
-  const badges = initialBadges || (isProspect() ? {} : await loadBadges());
+  const previous = !initialBadges && isAdmin() && badgeCache?.identity === identity ? badgeCache : null;
+  const badges = initialBadges || previous?.v || (isProspect() ? {} : await loadBadges());
+  const refreshHq = previous && Date.now() - previous.at >= 20000;
   if (seq !== renderSeq || !me) return;
   const { pendingCnt, memberPending, newNotice, newLib, newDocs, obPending, ctCnt, ctReady, menuHidden, qCnt, orderOpen, orderNew, orderReady } = badges;
   const seenKey = `portal_notice_seen_${me.id}`, libSeenKey = `portal_lib_seen_${me.id}`;
@@ -764,6 +803,7 @@ async function render(initialBadges) {
     ${me.role === 'manager' ? '<p class="hint">담당 대리점이 이름으로 연결되어 있어 이름은 총관리자만 바꿀 수 있습니다.</p>' : ''}
     <label class="field"><span>연락처</span><input type="tel" name="phone" maxlength="20" value="${esc(me.phone || '')}"></label>
     <p class="hint">아이디(이메일): ${esc(me.email || '')}</p>
+    ${isSuper() ? timingSummary() : ''}
     ${canInstall() ? '<button type="button" class="btn small sg-again" id="insAgain">앱으로 설치하기</button> ' : ''}${guide.on() ? '<button type="button" class="btn small sg-again" id="sgAgain">처음 사용 안내 다시 보기</button>' : ''}`, async (v) => {
     const { error } = await sb.rpc('update_my_profile', { p_name: v.name.trim(), p_phone: v.phone.trim() });
     if (error) throw (/function|update_my_profile/i.test(error.message) ? new Error('이름 수정 기능을 쓰려면 데이터베이스 변경(v23)이 필요합니다. 본사에 문의해 주세요.') : error);
@@ -779,7 +819,7 @@ async function render(initialBadges) {
     resetView();
     for (const k of Object.keys(st)) if (!(k in ST0)) delete st[k];
     Object.assign(st, ST0, { tab: t, agency: isAdmin() ? agencies[0]?.code || null : me.agency_code });
-    window.scrollTo(0, 0); render();
+    window.scrollTo(0, 0); render(null, true);
   };
   app.querySelectorAll('[data-tab]').forEach((b) => b.onclick = () => { st.hqOpen = false; goTab(b.dataset.tab); });
   const bnMore = app.querySelector('#bnMore'), bnSheet = app.querySelector('#bnSheet');
@@ -809,8 +849,23 @@ async function render(initialBadges) {
   if (st.tab === 'library') safeLS.set(libSeenKey, new Date().toISOString());
   const main = app.querySelector('#main');
   main.innerHTML = '<div class="empty">불러오는 중…</div>';
+  const label = measure && isSuper() && !document.hidden && [...tabs,...HQ_TABS].find(([k]) => k === st.tab)?.[1];
+  if (refreshHq) {
+    // 본문이 먼저 요청을 보낸 다음 남은 네트워크 슬롯을 쓴다.
+    setTimeout(async () => {
+      if (seq !== renderSeq || me !== identity || previous !== badgeCache) return;
+      try {
+        const next = await loadBadges();
+        if (seq === renderSeq && me === identity && badgeCache?.v === next) {
+          Object.assign(badges, next);
+          updateHqCounts(next);
+        }
+      } catch { /* 다음 화면에서 재시도 */ }
+    }, 0);
+  }
+  let failed = false;
   try {
-    if (st.tab === 'home') return await viewHome(main, badges);
+    if (st.tab === 'home') return await viewHome(main, badges, preloaded);
     if (st.tab === 'faq') return await viewFaq(main);
     if (st.tab === 'onboard') return isProspect() ? await viewOnboard(main) : null;
     if (st.tab === 'onboarding') return isAdmin() ? await viewOnboardAdmin(main) : null;
@@ -834,12 +889,19 @@ async function render(initialBadges) {
     if (st.tab === 'order') return isAdmin() ? viewHome(main, badges) : await viewOrder(main);
     if (st.tab === 'orders') return isAdmin() ? await viewOrdersAdmin(main) : viewHome(main, badges);
     if (st.tab === 'easypos' && isSuper() && me.status === 'approved') {
-      const { showProducts } = await import('./easypos.js?v=3e0adec');
+      const { showProducts } = await import('./easypos.js?v=ca93fb9');
       if (!main.isConnected || !isSuper() || st.tab !== 'easypos') return;
-      return showProducts(main, { sb, esc, liveSearch, user: me.id });
+      return await showProducts(main, { sb, esc, liveSearch, user: me.id });
     }
     if (st.tab === 'settle') return isAdmin() ? await viewSettleAdmin(main) : me?.role === 'agency' ? await viewSettle(main) : viewHome(main, badges);
-  } catch (e) { fail(e); main.innerHTML = '<div class="empty">불러오지 못했습니다.</div>'; }
+  } catch (e) {
+    failed = true; fail(e); main.innerHTML = '<div class="empty">불러오지 못했습니다.</div>';
+  } finally {
+    if (label && !failed) requestAnimationFrame(() => {
+      if (seq !== renderSeq || identity !== me || document.hidden || !main.isConnected || main.textContent.trim() === '불러오는 중…') return;
+      screenTimes.set(label, performance.now() - started);
+    });
+  }
 }
 
 // =====================================================================
@@ -1659,7 +1721,12 @@ async function viewUsers(main) {
   const have = new Set(agencies.map((a) => a.code));
   const pickList = [...agencies, ...(dir.data || []).filter((d) => !have.has(d.code)).map((d) => ({ code: d.code, name: d.name, fromDir: true }))]
     .sort((x, y) => (Number(x.code) || 1e9) - (Number(y.code) || 1e9) || String(x.code).localeCompare(String(y.code)));
-  const opts = (sel) => `<option value="">— 대리점 선택 —</option>` + pickList.map((a) => `<option value="${esc(a.code)}" ${a.code === sel ? 'selected' : ''}>${esc(a.code)} · ${esc(a.name)}</option>`).join('');
+  // 모든 행의 숨은 select에 전체 대리점 명단을 복제하지 않는다.
+  const choices = pickList.map(a => ({value:a.code, textContent:`${a.code} · ${a.name}`}));
+  const opts = (sel) => {
+    const item = choices.find(o => o.value === sel);
+    return item ? `<option value="${esc(item.value)}">${esc(item.textContent)}</option>` : '<option value="">— 대리점 선택 —</option>';
+  };
   const guess = (u) => pickList.find((a) => a.code === (u.requested_code || '').trim())?.code
     || pickList.find((a) => agNorm(u.requested_name) && agNorm(a.name).includes(agNorm(u.requested_name)))?.code || '';
   const pending = users.filter((u) => u.status === 'pending');
@@ -1698,8 +1765,9 @@ async function viewUsers(main) {
       <td style="text-align:right"><button class="btn small danger" data-act="unmgr">담당자 해제</button></td></tr>`).join('')
       : '<tr><td><div class="empty small">본사 담당자가 없습니다. [＋ 본사 직원 초대]로 초대하세요.</div></td></tr>'}</tbody></table></div>` : ''}
     ${rejected.length ? `<h3 class="section-title">거절·중지 (${rejected.length})</h3><div class="card"><table class="tbl"><tbody>
-      ${rejected.map((u) => `<tr data-u="${u.id}"><td>${who(u)}</td><td>${esc(u.requested_name || '')}</td><td><select class="ag">${opts(u.agency_code || guess(u))}</select></td><td>${roleSel(u.agency_role)}</td>
+      ${rejected.map((u) => `<tr data-u="${u.id}"><td>${who(u)}</td><td>${esc(u.requested_name || '')}</td><td><select class="ag ag-search">${opts(u.agency_code || guess(u))}</select></td><td>${roleSel(u.agency_role)}</td>
         <td style="text-align:right"><button class="btn small" data-act="approve">다시 승인</button></td></tr>`).join('')}</tbody></table></div>` : ''}`;
+  main.querySelectorAll('select.ag-search').forEach(sel => agSearchify(sel, choices));
   bindNameEdit(main, users);
   const inv = main.querySelector('#hqInvite'); if (inv) inv.onclick = inviteHq;
   main.querySelectorAll('[data-act]').forEach((b) => b.onclick = async () => {
@@ -2325,13 +2393,19 @@ async function viewNoticeEdit(main) {
 // =====================================================================
 const libOpen = new Set();
 const loadLib = () => commonList('library', fetchLib);
-async function fetchLib() {
-  const [{ data: cats, error: e1 }, { data: pages, error: e2 }, { data: files }] = await Promise.all([
+const libContent = () => commonList('library-content', async () => {
+  const [{ data: cats, error: e1 }, { data: pages, error: e2 }] = await Promise.all([
     sb.from('lib_categories').select('*').order('sort').order('id'),
     sb.from('lib_pages').select('*').order('sort').order('id'),
-    sb.from('common_files').select('id,page_id,file_name,storage_path').not('page_id', 'is', null).order('id'),
   ]);
   if (e1) throw e1; if (e2) throw e2;
+  return {cats, pages};
+});
+async function fetchLib() {
+  const [{cats,pages}, {data:files}] = await Promise.all([
+    libContent(),
+    sb.from('common_files').select('id,page_id,file_name,storage_path').not('page_id', 'is', null).order('id'),
+  ]);
   const fileNames = new Map(), pageFiles = new Map();
   (files || []).forEach((f) => {
     if (!fileNames.has(f.page_id)) { fileNames.set(f.page_id, []); pageFiles.set(f.page_id, []); }
@@ -2973,69 +3047,110 @@ async function viewUserActivity(main, current) {
     sb.from('profiles').select('id,contact_name,email,role,status,agency_code,agency_role,requested_role,requested_name,last_seen_at,created_at').eq('status', 'approved'),
     sb.from('notice_reads').select('user_id,read_at,notices(title)').gte('read_at', since),
     sb.from('lib_views').select('user_id,viewed_at,lib_pages(title)').gte('viewed_at', since),
-    sb.from('posts').select('id,author_id,title,agency_code,kind,created_at').gte('created_at', since),
-    sb.from('comments').select('id,author_id,post_id,body,created_at').gte('created_at', since),
+    sb.from('posts').select('id,author_id,title,created_at').gte('created_at', since),
+    sb.from('comments').select('author_id,post_id,created_at').gte('created_at', since),
   ]);
   if (!main.isConnected || !isSuper()) return;
   // 현재 화면에서 정렬·검색·상세 열기는 이미 받은 자료만 사용한다. 기간 변경·메뉴 재진입은 새로 조회한다.
-  const redraw = () => { syncHistory(); viewUserActivity(main, results); };
+  const redraw = (typing = false) => {
+    if (!typing) syncHistory();
+    viewUserActivity(main, results);
+  };
   const [stats, pr, nr, lv, po, cm] = results;
   const counts = stats?.error ? null : stats?.data?.counts;
   const visitLabel = (n) => counts ? n.toLocaleString('ko-KR') + '회' : '—';
   const err = [pr, nr, lv, po, cm].find((r) => r.error); if (err) throw err.error;
   const pTitle = new Map((po.data || []).map((x) => [x.id, x.title]));
-  const agName = (c) => agencies.find((a) => a.code === c)?.name || '';
+  const names = new Map(agencies.map(a => [a.code,a.name]));
   const kindOf = (u) => u.role === 'admin' ? '총관리자' : u.role === 'manager' ? '본사 담당자' : u.requested_role === 'prospect' && !u.agency_code ? '신규 대리점' : u.agency_role === 'owner' ? '대표자' : '직원';
   const ev = new Map(); const push = (uid, e) => { if (!uid) return; if (!ev.has(uid)) ev.set(uid, []); ev.get(uid).push(e); };
   (nr.data || []).forEach((r) => push(r.user_id, { t: r.read_at, k: 'n', l: `공지 확인 · ${r.notices?.title || '(삭제된 공지)'}` }));
   (lv.data || []).forEach((r) => push(r.user_id, { t: r.viewed_at, k: 'l', l: `자료 열람 · ${r.lib_pages?.title || '(삭제된 자료)'}` }));
   (po.data || []).forEach((r) => push(r.author_id, { t: r.created_at, k: 'p', l: `글 작성 · ${r.title}` }));
-  (cm.data || []).forEach((r) => push(r.author_id, { t: r.created_at, k: 'c', l: `↳ 댓글 · ${pTitle.get(r.post_id) || '문의'} — ${String(r.body || '').replace(/\s+/g, ' ').slice(0, 40)}` }));
+  (cm.data || []).forEach((r) => push(r.author_id, { t: r.created_at, k: 'c', l: `↳ 댓글 · ${pTitle.get(r.post_id) || '문의'}` }));
   const DAY = 864e5, age = (d) => d ? (Date.now() - new Date(d).getTime()) / DAY : Infinity;
   const rows = (pr.data || []).map((u) => {
     const e = ev.get(u.id) || [], c = (k) => e.filter((x) => x.k === k).length;
     const last = [u.last_seen_at, ...e.map((x) => x.t)].filter(Boolean).sort().pop() || null;
-    return { u, visits: Number(counts?.[u.id] || 0), kind: kindOf(u), ag: u.agency_code ? `${u.agency_code} ${agName(u.agency_code)}` : (u.requested_name || (u.role === 'agency' ? '' : '본사')), last, n: c('n'), l: c('l'), p: c('p'), c: c('c'), total: e.length, st8: age(last) <= 7 ? 'hot' : age(last) <= 30 ? 'warm' : last ? 'cold' : 'none' };
+    return { u, visits: Number(counts?.[u.id] || 0), kind: kindOf(u), ag: u.agency_code ? `${u.agency_code} ${names.get(u.agency_code) || ''}` : (u.requested_name || (u.role === 'agency' ? '' : '본사')), last, n: c('n'), l: c('l'), total: e.length, st8: age(last) <= 7 ? 'hot' : age(last) <= 30 ? 'warm' : last ? 'cold' : 'none' };
   });
-  const f = st.uaF || 'agency', q = (st.uaQ || '').trim();
-  const inF = (r) => f === 'all' || (f === 'agency' ? !['총관리자', '본사 담당자'].includes(r.kind) : f === 'hq' ? ['총관리자', '본사 담당자'].includes(r.kind) : r.st8 === f);
-  const list = rows.filter((r) => inF(r) && (!q || `${r.u.contact_name || ''}${r.u.email}${r.ag}`.includes(q)))
+  const f = ['hq','all'].includes(st.uaF) ? st.uaF : 'agency', q = (st.uaQ || '').trim().toLowerCase();
+  const ag = rows.filter(r => !['총관리자', '본사 담당자'].includes(r.kind));
+  const scoped = f === 'agency' ? ag : f === 'hq' ? rows.filter(r => ['총관리자','본사 담당자'].includes(r.kind)) : rows;
+  const list = scoped.filter(r => (!st.uaSeen || r.st8 === st.uaSeen) && (!q || `${r.u.contact_name || ''} ${r.u.email} ${r.ag}`.toLowerCase().includes(q)))
     .sort((a, b) => st.uaSort === 'visits' && counts ? (b.visits - a.visits) || (age(a.last) - age(b.last)) : st.uaSort === 'act' ? (b.total - a.total) || (age(a.last) - age(b.last)) : st.uaSort === 'name' ? (a.u.contact_name || '').localeCompare(b.u.contact_name || '') : (age(a.last) - age(b.last)) || (b.total - a.total));
-  const ag = rows.filter((r) => !['총관리자', '본사 담당자'].includes(r.kind));
-  const LBL = { hot: ['7일 내', 'ok'], warm: ['8~30일', 'todo'], cold: ['30일+', 'no'], none: ['접속 없음', 'gray'] };
-  const cnt = (k) => rows.filter((r) => (k === 'agency' ? !['총관리자', '본사 담당자'].includes(r.kind) : k === 'hq' ? ['총관리자', '본사 담당자'].includes(r.kind) : k === 'all' || r.st8 === k)).length;
-  const sel = st.uaUser && rows.find((r) => r.u.id === st.uaUser);
-  main.innerHTML = `<div class="ac">
-    <div class="iss-head"><div><h2>사용자 활동</h2><p>누적 방문 · 최근 ${days}일 공지 확인·자료 열람·글·댓글 · <b>총관리자만 볼 수 있습니다</b></p></div>
-      <div class="iss-sort">${[7, 30, 90].map((d) => `<button type="button" class="${days === d ? 'on' : ''}" data-uad="${d}">${d}일</button>`).join('')}</div></div>
-    <div class="iss-stats ac-stats">
-      <div class="iss-stat"><b>${ag.length}</b><span>대리점 사용자</span></div>
-      <div class="iss-stat ing"><b>${ag.filter((r) => r.st8 === 'hot').length}</b><span>7일 내 접속</span></div>
-      <div class="iss-stat r"><b>${ag.filter((r) => r.total).length}</b><span>${days}일 내 활동 기록 있음</span></div>
-      <div class="iss-stat e"><b>${ag.filter((r) => r.st8 === 'cold' || r.st8 === 'none').length}</b><span>30일 넘게 미접속·접속 없음</span></div>
+  const groups = [['agency','대리점',ag.length],['hq','본사',rows.length-ag.length],['all','전체',rows.length]];
+  const recency = [['','접속 전체'],['hot','7일 이내'],['warm','8~30일'],['cold','30일 초과'],['none','접속 없음']];
+  const sorts = [['seen','최근 접속순'], ...(counts ? [['visits','방문 많은 순']] : []), ['act','활동 많은 순'], ['name','이름순']];
+  const option = (k,l,active) => `<option value="${k}" ${active === k ? 'selected' : ''}>${l}</option>`;
+  const detail = r => `<tr class="ua-expanded"><td colspan="6"><div class="ua-detail">
+    <div class="ua-dh"><div><b>${esc(r.u.contact_name || '-')}</b> · ${esc(r.u.email)}
+      <div class="muted small">가입 ${fmt(r.u.created_at).slice(0,10)} · 최근 접속 ${r.last ? fmt(r.last) : '없음'}</div></div>
+      <button type="button" class="link" data-uax>닫기</button></div>
+    <div class="ua-tl">${(ev.get(r.u.id) || []).sort((a,b) => b.t.localeCompare(a.t)).slice(0,100).map(x =>
+      `<div class="ua-ev"><span class="ua-t">${fmt(x.t).slice(5,16)}</span><span>${esc(x.l)}</span></div>`).join('') ||
+      `<p class="muted">최근 ${days}일 동안 기록된 활동이 없습니다.</p>`}</div>
+  </div></td></tr>`;
+  const row = r => {
+    const open = st.uaUser === r.u.id;
+    return `<tr data-uau="${esc(r.u.id)}" class="${open ? 'on' : ''}">
+      <td class="ua-name"><button type="button" aria-expanded="${open}">${esc(r.u.contact_name || '이름 없음')} <small>${esc(r.kind)}</small></button>
+        <div class="muted small">${esc(r.u.email)}</div></td>
+      <td class="ua-count"><span>누적 방문</span><b>${visitLabel(r.visits)}</b></td>
+      <td class="ua-ag">${esc(r.ag || '소속 미등록')}</td>
+      <td class="ua-last"><span class="ua-dot ${r.st8}"></span>${r.last ? `<span>접속 </span><time title="${fmt(r.last)}">${ago(r.last)}</time>` : '접속 없음'}</td>
+      <td class="ua-n"><span>공지 </span><b>${r.n}</b></td><td class="ua-l"><span>자료 </span><b>${r.l}</b></td>
+    </tr>${open ? detail(r) : ''}`;
+  };
+  const previousInput = main.querySelector('#uaQ');
+  const keepTyping = previousInput && document.activeElement === previousInput;
+  const content = `<section class="ua-view">
+    <div class="ua-header"><h2>사용자 활동</h2>
+      <div class="ua-period" role="group" aria-label="활동 집계 기간">${[7,30,90].map(d => `<button type="button" aria-pressed="${days===d}" data-uad="${d}">${d}일</button>`).join('')}</div>
     </div>
-    <div class="iss-tool"><div class="iss-chips">${[['agency', '대리점 사용자'], ['hq', '본사'], ['all', '전체'], ['hot', '7일 내'], ['warm', '8~30일'], ['cold', '30일+'], ['none', '접속 없음']].map(([k, l]) => `<button type="button" class="${f === k ? 'on' : ''}" data-uaf="${k}">${l} <em>${cnt(k)}</em></button>`).join('')}</div>
-      <div class="iss-sort"><input type="search" id="uaQ" class="ac-q" placeholder="이름·이메일·대리점" value="${esc(q)}">${[['seen', '최근 접속순'], ...(counts ? [['visits', '방문 많은 순']] : []), ['act', '활동 많은 순'], ['name', '이름순']].map(([k, l]) => `<button type="button" class="${(st.uaSort || 'seen') === k ? 'on' : ''}" data-uas="${k}">${l}</button>`).join('')}</div></div>
-    <p class="small">${counts ? `현재 목록 ${list.length}명 · <b>누적 방문 ${visitLabel(list.reduce((sum, r) => sum + r.visits, 0))}</b>
-      <br><span class="muted">${stats.data.since ? fmt(stats.data.since).slice(0, 10) + '부터 집계' : '집계 시작 전'} · 마지막 활동 후 30분 이상 지나면 새 방문으로 셉니다. 기간 선택과 관계없이 누적됩니다.</span>`
-      : '누적 방문 횟수를 불러오지 못했습니다.'}</p>
-    <div class="ua-wrap ${sel ? 'with' : ''}">
-    <div class="card ac-tbl-wrap"><table class="tbl ac-tbl ua-tbl"><thead><tr><th>사용자</th><th>누적 방문</th><th>대리점</th><th>최근 접속</th><th>공지 확인</th><th>자료 열람</th><th>글</th><th>댓글</th></tr></thead>
-      <tbody>${list.map((r) => `<tr data-uau="${r.u.id}" class="${sel && sel.u.id === r.u.id ? 'on' : ''}"><td><b>${esc(r.u.contact_name || '-')}</b> <small class="muted">${esc(r.kind)}</small><div class="muted small">${esc(r.u.email)}</div></td>
-        <td><b>${visitLabel(r.visits)}</b></td><td>${esc(r.ag || '-')}</td>
-        <td><span class="iss-st ${LBL[r.st8][1]}">${LBL[r.st8][0]}</span> <small class="muted">${r.last ? ago(r.last) : ''}</small></td>
-        <td>${r.n || '<span class="muted">0</span>'}</td><td>${r.l || '<span class="muted">0</span>'}</td><td>${r.p || '<span class="muted">0</span>'}</td><td>${r.c || '<span class="muted">0</span>'}</td></tr>`).join('') || '<tr><td colspan="8" class="muted" style="text-align:center;padding:28px">해당하는 사용자가 없습니다.</td></tr>'}</tbody></table></div>
-    ${sel ? `<div class="card ua-detail"><div class="ua-dh"><div><b>${esc(sel.u.contact_name || '-')}</b> <small class="muted">${esc(sel.kind)} · ${esc(sel.ag || '')}</small>
-        <div class="muted small">${esc(sel.u.email)} · 가입 ${fmt(sel.u.created_at).slice(0, 10)} · 누적 방문 ${visitLabel(sel.visits)} · 최근 접속 ${sel.last ? fmt(sel.last) : '없음'}</div></div><button type="button" class="link" data-uax>닫기 ✕</button></div>
-      <div class="ua-tl">${(ev.get(sel.u.id) || []).sort((a, b) => (a.t < b.t ? 1 : -1)).slice(0, 100).map((x) => `<div class="ua-ev"><span class="ua-t">${fmt(x.t).slice(5, 16)}</span><span>${esc(x.l)}</span></div>`).join('') || `<p class="muted">최근 ${days}일 동안 기록된 활동이 없습니다.</p>`}</div></div>` : ''}
+    <div class="ua-summary" aria-label="대리점 사용자 요약">
+      <div>대리점 사용자<b>${ag.length}명</b></div>
+      <div>7일 내 접속<b>${ag.filter(r => r.st8 === 'hot').length}명</b></div>
+      <div>${days}일 내 활동<b>${ag.filter(r => r.total).length}명</b></div>
+      <div>장기 미접속<b>${ag.filter(r => r.st8 === 'cold' || r.st8 === 'none').length}명</b></div>
     </div>
-    <p class="muted small">공지 확인·자료 열람은 대리점 계정만 기록됩니다(본사 계정은 접속·글·댓글만). 자료 열람은 같은 날 같은 자료를 여러 번 열어도 1번으로 셉니다. 기록은 각 기능이 생긴 뒤부터 쌓입니다.</p></div>`;
-  main.querySelectorAll('[data-uad]').forEach((b) => b.onclick = () => { st.uaDays = Number(b.dataset.uad); render(); });
-  main.querySelectorAll('[data-uaf]').forEach((b) => b.onclick = () => { st.uaF = b.dataset.uaf; redraw(); });
-  main.querySelectorAll('[data-uas]').forEach((b) => b.onclick = () => { st.uaSort = b.dataset.uas; redraw(); });
-  main.querySelectorAll('[data-uau]').forEach((tr) => tr.onclick = () => { st.uaUser = st.uaUser === tr.dataset.uau ? null : tr.dataset.uau; redraw(); });
-  main.querySelector('[data-uax]')?.addEventListener('click', () => { st.uaUser = null; redraw(); });
-  const qi = main.querySelector('#uaQ'); qi.onchange = () => { st.uaQ = qi.value; redraw(); };
+    <div class="ua-controls">
+      <div class="ua-groups" role="group" aria-label="사용자 구분">${groups.map(([k,l,n]) => `<button type="button" data-uaf="${k}" class="${k===f ? 'on' : ''}" aria-pressed="${k===f}">${l} <b>${n}</b></button>`).join('')}</div>
+      <input type="search" id="uaQ" aria-label="이름, 이메일 또는 대리점 검색" placeholder="이름 · 이메일 · 대리점 검색" value="${esc(st.uaQ || '')}">
+      <select id="uaSeen" aria-label="최근 접속 기간">${recency.map(([k,l]) => option(k, l + (k ? ' (' + scoped.filter(r => r.st8===k).length + ')' : ''), st.uaSeen)).join('')}</select>
+      <select id="uaSort" aria-label="정렬 순서">${sorts.map(([k,l]) => option(k,l,st.uaSort)).join('')}</select>
+    </div>
+    <div class="ua-total" aria-live="polite">${list.length}명 · <b>${counts ? '누적 방문 ' + visitLabel(list.reduce((n,r) => n+r.visits,0)) : '누적 방문 조회 실패'}</b></div>
+    <details class="ua-help"><summary>집계 기준</summary>
+      <p>${stats?.data?.since ? fmt(stats.data.since).slice(0,10) + '부터 ' : ''}누적 방문은 기간 선택과 무관하며 마지막 활동 후 30분 이상 지나면 새 방문으로 셉니다. 장기 미접속에는 30일 초과와 접속 기록이 없는 사용자가 포함됩니다.</p>
+      <p>최근 ${days}일 활동에는 공지 확인, 자료 열람, 글과 댓글 작성이 포함됩니다. 공지와 자료는 대리점만 기록되며 같은 자료는 하루에 한 번만 셉니다.</p></details>
+    <div class="ua-list"><table class="tbl ua-tbl"><thead><tr><th>사용자</th><th>누적 방문</th><th>대리점</th><th>최근 접속</th><th>공지 확인</th><th>자료 열람</th></tr></thead>
+      <tbody>${list.map(row).join('') || '<tr><td class="empty" colspan="6">해당하는 사용자가 없습니다.</td></tr>'}</tbody></table></div>
+    <p class="muted small">총관리자만 볼 수 있습니다. 이름을 누르면 최근 ${days}일 활동이 표시됩니다.</p>
+  </section>`;
+  // 검색 중에는 입력칸을 그대로 둬서 화면 키보드와 한글 조합이 끊기지 않는다.
+  if (keepTyping) swapParts(main, content, ['.ua-total','.ua-list']);
+  else main.innerHTML = content;
+  main.querySelectorAll('[data-uad]').forEach(b => b.onclick = () => {
+    if (days !== Number(b.dataset.uad)) { st.uaDays = Number(b.dataset.uad); render(); }
+  });
+  main.querySelectorAll('[data-uaf]').forEach(b => b.onclick = () => { st.uaF = b.dataset.uaf; st.uaSeen = ''; st.uaUser = null; redraw(); });
+  main.querySelector('#uaSeen').onchange = e => { st.uaSeen = e.target.value; st.uaUser = null; redraw(); };
+  main.querySelector('#uaSort').onchange = e => { st.uaSort = e.target.value; redraw(); };
+  const toggle = tr => {
+    const id = tr.dataset.uau, top = tr.getBoundingClientRect().top;
+    st.uaUser = st.uaUser === id ? null : id;
+    redraw();
+    const next = [...main.querySelectorAll('[data-uau]')].find(el => el.dataset.uau === id);
+    if (next) {
+      next.querySelector('button').focus({preventScroll:true});
+      window.scrollBy(0, next.getBoundingClientRect().top - top);
+    }
+  };
+  main.querySelectorAll('[data-uau]').forEach(tr => tr.onclick = () => toggle(tr));
+  main.querySelector('[data-uax]')?.addEventListener('click', () => toggle(main.querySelector('[data-uau].on')));
+  const qi = main.querySelector('#uaQ');
+  liveSearch(qi, () => { st.uaQ = qi.value; st.uaUser = null; redraw(true); });
 }
 
 // =====================================================================
@@ -3564,7 +3679,7 @@ async function naverAdminView(el) {
   const takeDed = async (file) => {
     const pv = el.querySelector('#nsPrev'); pv.innerHTML = '<p class="muted">지급차감 엑셀 읽는 중… (20MB 파일은 30초 정도 걸립니다)</p>';
     try {
-      const [X, { parseNaverDed, saveNaverDed, dedCutoff, splitNaverDed, uploadDedSplit }] = await Promise.all([loadXLSX(), import('./naver-ded.js?v=3e0adec')]);
+      const [X, { parseNaverDed, saveNaverDed, dedCutoff, splitNaverDed, uploadDedSplit }] = await Promise.all([loadXLSX(), import('./naver-ded.js?v=ca93fb9')]);
       const buf = await file.arrayBuffer();
       const P = parseNaverDed(X, buf, dedCutoff(file.name, todayStr()));   // 파일 이름 날짜(…_20261224_…)까지는 확정으로 봄
       const has = new Set(months.map((m) => m.month)), dF = (d) => d.slice(2).replace(/-/g, '.');
@@ -3597,7 +3712,7 @@ async function naverAdminView(el) {
   const take = async (file) => {
     const pv = el.querySelector('#nsPrev'); pv.innerHTML = '<p class="muted">엑셀 읽는 중… (큰 파일은 10초 정도 걸립니다)</p>';
     try {
-      const [X, { parseNaverSettle }] = await Promise.all([loadXLSX(), import('./naver-settle.js?v=3e0adec')]);
+      const [X, { parseNaverSettle }] = await Promise.all([loadXLSX(), import('./naver-settle.js?v=ca93fb9')]);
       const P = parseNaverSettle(X, await file.arrayBuffer()), A = Object.values(P.agencies);
       const S = (k) => A.reduce((a, x) => a + (x[k] || 0), 0), old = months.find((m) => m.month === P.month);
       pv.innerHTML = `<div class="ns-pv"><b>${P.month}</b> (${esc(P.period)}) · 대리점 ${A.length}곳 · 가맹점 상세 ${nW(P.detail.length)}건
@@ -4478,25 +4593,27 @@ function bindNewsTicker(root, list) {
   requestAnimationFrame(() => { const w = runEl.scrollWidth / 2; runEl.style.animationDuration = `${Math.max(12, Math.round(w / 45))}s`; box.classList.add('go'); });
 }
 
-async function viewHome(main, badges) {
-  const {pendingCnt, qCnt, memberPending:ownerPending, hasStaff} = badges;
+function homeData() {
+  const identity = me;
   const admin = isAdmin();
   // 화면에 필요한 조회를 모두 한꺼번에(병렬) — 순서대로 기다리지 않음
   const z = Promise.resolve({ data: null });
   const agencySide = !isProspect() && me.agency_code;
-  const [rk, mp, dr, myRk, pinned, notices, library, mine, faqs, nvR, P, newsR] = await Promise.all([
+  return Promise.all([
     // 네이버 커넥트 설치 순위 — 본사는 전체(갱신·코드 매핑은 총관리자만), 대리점은 자기 순위만
     admin ? sb.from('connect_ranks').select('base_date,rows,total,uploaded_by,uploaded_at').order('base_date', { ascending: false }).limit(1).maybeSingle() : z,
     admin ? sb.from('connect_rank_map').select('agency_code,rank_name,auto') : z,
     isSuper() ? sb.from('agency_directory').select('code,name') : isManager() ? sb.rpc('my_preview_agencies') : z,
     !admin && agencySide ? sb.rpc('my_connect_rank') : z,
-    menuOn('notices') ? commonList('pinned', async () => {
-      const {data,error} = await sb.from('notices').select('id,title,body,created_at,pinned,pin_until').eq('pinned', true).order('created_at', {ascending:false}).limit(10);
-      if (error) throw error;
-      return data;
-    }) : [],
+    menuOn('notices') ? noticeRows().then(rows => rows.length < 300 || me !== identity
+      ? rows.filter(n => n.pinned).slice(0,10)
+      : commonList('pinned', async () => {
+          const {data,error} = await sb.from('notices').select('id,title,body,created_at,pinned,pin_until').eq('pinned', true).order('created_at', {ascending:false}).limit(10);
+          if (error) throw error;
+          return data;
+        })) : [],
     menuOn('notices') ? noticeRows() : [],
-    menuOn('library') ? loadLib() : {pages:[], cats:[]},
+    menuOn('library') ? libContent() : {pages:[], cats:[]},
     !admin && menuOn('board')
       ? sb.from('posts').select('id,title,kind,last_activity,post_reads(user_id,read_at)').eq('agency_code', me.agency_code).order('last_activity', {ascending:false}).limit(4)
       : {data:[]},
@@ -4506,6 +4623,11 @@ async function viewHome(main, badges) {
     // 최근 업계 뉴스 (v46, 매일 아침 자동 수집) — 공개 뉴스라 모두 같은 내용
     sb.from('industry_news').select('day,rank,title,link,source,pub_at,summary').order('day', { ascending: false }).order('rank').limit(60),
   ]);
+}
+async function viewHome(main, badges, preloaded = null) {
+  const {memberPending:ownerPending, hasStaff} = badges;
+  const admin = isAdmin(), agencySide = !isProspect() && me.agency_code;
+  const [rk, mp, dr, myRk, pinned, notices, library, mine, faqs, nvR, P, newsR] = await (preloaded || homeData());
   if (!main.isConnected) return;
   const news = recentIndustryNews(newsR.data || []);
   let rkOn = false;
@@ -4555,10 +4677,10 @@ async function viewHome(main, badges) {
 
   let side = '';
   if (admin) {
-    const waiting = qCnt || 0;
+    const waiting = badges.qCnt || 0;
     side = `<div class="h-stats">
       <button class="h-stat" data-go="inbox"><b>${waiting}</b><span>답변 필요 문의</span></button>
-      <button class="h-stat" data-go="users"><b>${pendingCnt}</b><span>가입 승인 대기</span></button>
+      <button class="h-stat" data-go="users"><b>${badges.pendingCnt}</b><span>가입 승인 대기</span></button>
       <button class="h-stat" data-go="${isSuper() ? 'agencies' : 'board'}"><b>${agencies.length}</b><span>${isSuper() ? '등록 대리점' : '담당 대리점'}</span></button></div>`;
 
   } else {
@@ -4993,7 +5115,7 @@ let pdfLibs = null;
 async function pdfKit() {
   if (!pdfLibs) {
     const [pl, fk, pf, df, font] = await Promise.all([import('./vendor/pdf-lib.js'), import('./vendor/fontkit.js'),
-      import('./pdffill.js?v=print2'), import('./docfill.js?v=3e0adec'), fetch('fonts/kr.ttf').then((r) => r.arrayBuffer())]);
+      import('./pdffill.js?v=print2'), import('./docfill.js?v=ca93fb9'), fetch('fonts/kr.ttf').then((r) => r.arrayBuffer())]);
     pdfLibs = { lib: { PDFDocument: pl.PDFDocument, rgb: pl.rgb, fontkit: fk.default }, ...pf, docData: df.docData, font };
   }
   return pdfLibs;
@@ -5148,7 +5270,7 @@ function guideThenDownload(info, app, which) {
   const root = document.querySelector('#ag');
   (async () => {
     try {
-      const [S, bytes, V] = await Promise.all([guideSlides(info, app, which), buildPdfBytes(which, info, app), import('./viewer.js?v=3e0adec')]);
+      const [S, bytes, V] = await Promise.all([guideSlides(info, app, which), buildPdfBytes(which, info, app), import('./viewer.js?v=ca93fb9')]);
       const doc = await V.loadPdfBytes(bytes);
       const seal = info.corp_type === '법인' ? '법인인감' : '대표자 인감';
       root.innerHTML = `<div class="ag-key"><span><b>${seal}</b> 인감증명서와 같은 도장</span><span><b>계인</b> 2부 첫 장을 맞댄 경계에 반씩</span><span><b>간인</b> 쪽과 쪽 경계에 반씩</span></div>
@@ -5363,7 +5485,7 @@ async function previewInfo(info, app) {
   });
   observer.observe(document.body, { childList: true });
   try {
-    const [bytes, V, [count]] = await Promise.all([buildPdfBytes('all', info, app), import('./viewer.js?v=3e0adec'), printCounts(info, app)]);
+    const [bytes, V, [count]] = await Promise.all([buildPdfBytes('all', info, app), import('./viewer.js?v=ca93fb9'), printCounts(info, app)]);
     if (!wrap.isConnected) return;
     doc = await V.loadPdfBytes(bytes);
     if (!wrap.isConnected) return doc.destroy();
@@ -5966,7 +6088,7 @@ function ctFindSignSpots(pages, agName) {
 
 // PDF 쪽들을 그리고(날인 위치 표시) 클릭 처리
 async function ctRenderPages(box, bytes, marks, { onPageClick, onMarkClick, sealUrl } = {}) {
-  const V = await import('./viewer.js?v=3e0adec');
+  const V = await import('./viewer.js?v=ca93fb9');
   const doc = await V.loadPdfBytes(bytes.slice());
   box.innerHTML = '';
   const width = Math.min(760, box.clientWidth || 760);
@@ -6108,7 +6230,7 @@ async function ctEditView(main) {
   };
   const findSign = async (auto) => {
     if (!bytes) return toast('계약서 PDF를 먼저 선택하세요.', true);
-    const V = await import('./viewer.js?v=3e0adec');
+    const V = await import('./viewer.js?v=ca93fb9');
     const code = c?.agency_code || f.querySelector('[name=agency_code]')?.value;
     const r = ctFindSignSpots(await V.pdfTextItems(await V.loadPdfBytes(bytes.slice())), code ? agencyName(code) : '');
     if (!r.mine.length) return toast(auto ? '서명란 “(인)”을 자동으로 찾지 못했습니다. 문서에서 도장 자리를 직접 눌러 주세요.' : '서명란 “(인)”을 찾지 못했습니다. 문서에서 직접 눌러 지정해 주세요.', true);
@@ -6456,7 +6578,7 @@ async function ctSign(c, seal, pw) {
 // <select class="ag-search">는 검색 입력칸으로 바뀌고(원래 select는 숨겨진 채 값만 보관), .agency-pick 체크 목록에는 검색칸이 붙습니다.
 const agNorm = (s) => String(s || '').toLowerCase().replace(/㈜|\(주\)|주식회사|[\s·()]/g, '');
 const agMatch = (code, text, q) => !q || agNorm(code).startsWith(q) || agNorm(String(text).split(' · ').slice(1).join(' · ') || text).includes(q);
-function agSearchify(sel) {
+function agSearchify(sel, shared) {
   if (sel.dataset.enh) return; sel.dataset.enh = '1';
   const box = document.createElement('div'); box.className = 'agc-combo';
   const inp = document.createElement('input'); Object.assign(inp, { type: 'text', autocomplete: 'off', placeholder: '코드 또는 대리점명 입력' });
@@ -6464,10 +6586,11 @@ function agSearchify(sel) {
   sel.parentNode.insertBefore(box, sel); box.append(inp, list, sel);
   sel.hidden = true; sel.tabIndex = -1; if (sel.required) { sel.required = false; inp.required = true; }
   const label = () => (sel.value ? sel.selectedOptions[0]?.textContent || '' : '');
+  const options = () => shared || [...sel.options];
   let hits = [], cur = 0, prev = sel.value;
   inp.value = label();
   const draw = (q) => {
-    hits = [...sel.options].filter((o) => o.value && agMatch(o.value, o.textContent, q));
+    hits = options().filter((o) => o.value && agMatch(o.value, o.textContent, q));
     if (q) hits.sort((a, b) => (agNorm(b.value) === q) - (agNorm(a.value) === q));
     cur = Math.max(0, Math.min(cur, hits.length - 1));
     list.innerHTML = hits.length ? hits.map((o, i) => `<div class="agc-item${i === cur ? ' on' : ''}${o.value === sel.value ? ' sel' : ''}" data-i="${i}">${esc(o.textContent)}</div>`).join('')
@@ -6477,10 +6600,11 @@ function agSearchify(sel) {
   };
   const pick = (o) => {
     if (!o) return;
+    if (shared) sel.replaceChildren(new Option(o.textContent, o.value));
     sel.value = o.value; inp.value = o.textContent; list.hidden = true; inp.blur();
     if (sel.value !== prev) { prev = sel.value; sel.dispatchEvent(new Event('change', { bubbles: true })); }
   };
-  inp.onfocus = () => { inp.select(); cur = Math.max(0, [...sel.options].filter((o) => o.value).findIndex((o) => o.value === sel.value)); draw(''); };
+  inp.onfocus = () => { inp.select(); cur = Math.max(0, options().filter((o) => o.value).findIndex((o) => o.value === sel.value)); draw(''); };
   liveSearch(inp, (e) => { e.stopPropagation?.(); cur = 0; draw(agNorm(inp.value)); });
   inp.onchange = (e) => e.stopPropagation(); // 검색칸 자체 변경은 바깥 화면에 알리지 않음(값은 select로만)
   inp.onblur = () => setTimeout(() => { list.hidden = true; inp.value = label(); }, 120);
@@ -6504,7 +6628,7 @@ function agFilterify(pickBox) {
   inp.onkeydown = (e) => { if (e.key === 'Enter') e.preventDefault(); };
 }
 const agEnhance = () => {
-  document.querySelectorAll('select.ag-search:not([data-enh])').forEach(agSearchify);
+  document.querySelectorAll('select.ag-search:not([data-enh])').forEach(sel => agSearchify(sel));
   document.querySelectorAll('.agency-pick:not([data-enh])').forEach(agFilterify);
 };
 new MutationObserver(agEnhance).observe(document.body, { childList: true, subtree: true });
