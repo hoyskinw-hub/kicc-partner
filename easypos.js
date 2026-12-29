@@ -22,7 +22,7 @@ async function photo(file) {
 export async function showProducts(main, { sb, esc, liveSearch, user }) {
   const [{ data: profile, error }, { openTrial }] = await Promise.all([
     sb.from('profiles').select('id,role,status').eq('id', user).single(),
-    import('./easypos-web.js?v=ca93fb9'),
+    import('./easypos-web.js?v=0184706'),
   ]);
   if (error || !main.isConnected || profile?.id !== user || profile.role !== 'admin' || profile.status !== 'approved') return;
   const production = location.origin === 'https://kiccpartner.ssokpos.com' ||

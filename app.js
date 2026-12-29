@@ -1,11 +1,11 @@
 import { createClient } from './vendor/supabase.js';   // 외부 CDN 대신 사이트에 둔 사본 (보안: 공급망)
 import { marked } from './vendor/marked.js';
 import DOMPurify from './vendor/purify.js';
-import { renderWorkbook, renderPdfThumb, loadPdfBytes, pdfTextItems } from './viewer.js?v=ca93fb9';
-import { startGuide } from './start.js?v=ca93fb9';
-import { installGate, installHelp, canInstall } from './install.js?v=ca93fb9';
-import { bindDaily } from './connect-daily.js?v=ca93fb9';
-import { createPreviewDaily } from './connect-preview.js?v=ca93fb9';
+import { renderWorkbook, renderPdfThumb, loadPdfBytes, pdfTextItems } from './viewer.js?v=0184706';
+import { startGuide } from './start.js?v=0184706';
+import { installGate, installHelp, canInstall } from './install.js?v=0184706';
+import { bindDaily } from './connect-daily.js?v=0184706';
+import { createPreviewDaily } from './connect-preview.js?v=0184706';
 
 const cfg = window.PORTAL_CONFIG || {};
 
@@ -889,7 +889,7 @@ async function render(initialBadges, measure = false, preloaded = null) {
     if (st.tab === 'order') return isAdmin() ? viewHome(main, badges) : await viewOrder(main);
     if (st.tab === 'orders') return isAdmin() ? await viewOrdersAdmin(main) : viewHome(main, badges);
     if (st.tab === 'easypos' && isSuper() && me.status === 'approved') {
-      const { showProducts } = await import('./easypos.js?v=ca93fb9');
+      const { showProducts } = await import('./easypos.js?v=0184706');
       if (!main.isConnected || !isSuper() || st.tab !== 'easypos') return;
       return await showProducts(main, { sb, esc, liveSearch, user: me.id });
     }
@@ -3615,14 +3615,35 @@ async function naverAgencyView(el, code, { admin = false } = {}) {
 
 // 본사: 월별 업로드 · 공개 · 대리점 목록
 async function naverAdminView(el) {
-  const { data: months, error } = await sb.from('naver_settle_months').select('*').order('month', { ascending: false });
-  if (!el.isConnected) return;
-  if (error) { el.innerHTML = '<div class="card empty">네이버 정산을 쓰려면 데이터베이스 변경(v30_naver_settle.sql)을 먼저 적용해야 합니다.</div>'; return; }
+  if (!isAdmin()) return;
   if (st.nsAg) { el.innerHTML = '<button type="button" class="ns-back" id="nsBack">‹ 대리점 목록</button><div id="nsAgBox"></div>'; el.querySelector('#nsBack').onclick = () => { st.nsAg = null; render(); }; return naverAgencyView(el.querySelector('#nsAgBox'), st.nsAg, { admin: true }); }
-  if (!months.some((m) => m.month === st.nsMon)) st.nsMon = months[0]?.month;
-  const M = months.find((m) => m.month === st.nsMon);
+  // 월 목록과 표시할 단 한 달만 함께 요청한다. 금액과 공개 상태는 캐시하지 않는다.
+  el.innerHTML = '<div class="card empty">정산 자료를 불러오는 중…</div>';
+  const fields = 'month,agency_code,name,team,mgr,pay,pay_vat,inst_units,inst_other,inst_fee,equip,adj,adj_note,final,ded,ded_n,inst_rest';
+  const monthRows = m => sb.from('naver_settle').select(fields).eq('month',m).order('agency_code');
+  const requested = st.nsMon;
+  const [{data:months,error}, result] = await Promise.all([
+    sb.from('naver_settle_months').select('*').order('month',{ascending:false}),
+    requested ? monthRows(requested) :
+      sb.from('naver_settle_months').select(`month,naver_settle(${fields})`).order('month',{ascending:false}).limit(1).maybeSingle(),
+  ]);
+  if (!el.isConnected || !isAdmin()) return;
+  if (error) throw error;
+  const M = months.find(m => m.month === requested) || months[0];
+  st.nsMon = M?.month;
   let rows = [];
-  if (M) { const r = await sb.from('naver_settle').select('month,agency_code,name,team,mgr,pay,pay_vat,inst_units,inst_other,inst_fee,equip,adj,adj_note,final,ded,ded_n,inst_rest').eq('month', M.month).order('agency_code'); rows = (r.data || []).map(nsFix); }
+  if (M) {
+    const loaded = requested ? requested === M.month && result.data :
+      result.data?.month === M.month && result.data.naver_settle;
+    // 두 요청 사이에 최근 월이 바뀌거나 관계 조회가 지원되지 않으면 원래 단일 월 조회로 확인한다.
+    if (result.error || !Array.isArray(loaded) || loaded.some(r => r.month !== M.month)) {
+      const r = await monthRows(M.month);
+      if (!el.isConnected || !isAdmin()) return;
+      if (r.error) throw r.error;
+      rows = r.data;
+    } else rows = loaded;
+    rows = rows.map(nsFix).sort((a,b) => String(a.agency_code).localeCompare(String(b.agency_code)));
+  }
   const q = (st.nsQ || '').trim(), portal = new Set(agencies.map((a) => String(a.code)));
   const mine = st.nsMine && isSuper() ? new Set(agencies.filter((a) => !a.manager_id || a.manager_id === me.id).map((a) => String(a.code))) : null;
   const list = rows.filter((r) => (!q || `${r.agency_code}${r.name}${r.mgr}`.includes(q)) && (!mine || mine.has(r.agency_code))).sort((a, b) => b.final - a.final);
@@ -3679,7 +3700,7 @@ async function naverAdminView(el) {
   const takeDed = async (file) => {
     const pv = el.querySelector('#nsPrev'); pv.innerHTML = '<p class="muted">지급차감 엑셀 읽는 중… (20MB 파일은 30초 정도 걸립니다)</p>';
     try {
-      const [X, { parseNaverDed, saveNaverDed, dedCutoff, splitNaverDed, uploadDedSplit }] = await Promise.all([loadXLSX(), import('./naver-ded.js?v=ca93fb9')]);
+      const [X, { parseNaverDed, saveNaverDed, dedCutoff, splitNaverDed, uploadDedSplit }] = await Promise.all([loadXLSX(), import('./naver-ded.js?v=0184706')]);
       const buf = await file.arrayBuffer();
       const P = parseNaverDed(X, buf, dedCutoff(file.name, todayStr()));   // 파일 이름 날짜(…_20261224_…)까지는 확정으로 봄
       const has = new Set(months.map((m) => m.month)), dF = (d) => d.slice(2).replace(/-/g, '.');
@@ -3712,7 +3733,7 @@ async function naverAdminView(el) {
   const take = async (file) => {
     const pv = el.querySelector('#nsPrev'); pv.innerHTML = '<p class="muted">엑셀 읽는 중… (큰 파일은 10초 정도 걸립니다)</p>';
     try {
-      const [X, { parseNaverSettle }] = await Promise.all([loadXLSX(), import('./naver-settle.js?v=ca93fb9')]);
+      const [X, { parseNaverSettle }] = await Promise.all([loadXLSX(), import('./naver-settle.js?v=0184706')]);
       const P = parseNaverSettle(X, await file.arrayBuffer()), A = Object.values(P.agencies);
       const S = (k) => A.reduce((a, x) => a + (x[k] || 0), 0), old = months.find((m) => m.month === P.month);
       pv.innerHTML = `<div class="ns-pv"><b>${P.month}</b> (${esc(P.period)}) · 대리점 ${A.length}곳 · 가맹점 상세 ${nW(P.detail.length)}건
@@ -5115,7 +5136,7 @@ let pdfLibs = null;
 async function pdfKit() {
   if (!pdfLibs) {
     const [pl, fk, pf, df, font] = await Promise.all([import('./vendor/pdf-lib.js'), import('./vendor/fontkit.js'),
-      import('./pdffill.js?v=print2'), import('./docfill.js?v=ca93fb9'), fetch('fonts/kr.ttf').then((r) => r.arrayBuffer())]);
+      import('./pdffill.js?v=print2'), import('./docfill.js?v=0184706'), fetch('fonts/kr.ttf').then((r) => r.arrayBuffer())]);
     pdfLibs = { lib: { PDFDocument: pl.PDFDocument, rgb: pl.rgb, fontkit: fk.default }, ...pf, docData: df.docData, font };
   }
   return pdfLibs;
@@ -5270,7 +5291,7 @@ function guideThenDownload(info, app, which) {
   const root = document.querySelector('#ag');
   (async () => {
     try {
-      const [S, bytes, V] = await Promise.all([guideSlides(info, app, which), buildPdfBytes(which, info, app), import('./viewer.js?v=ca93fb9')]);
+      const [S, bytes, V] = await Promise.all([guideSlides(info, app, which), buildPdfBytes(which, info, app), import('./viewer.js?v=0184706')]);
       const doc = await V.loadPdfBytes(bytes);
       const seal = info.corp_type === '법인' ? '법인인감' : '대표자 인감';
       root.innerHTML = `<div class="ag-key"><span><b>${seal}</b> 인감증명서와 같은 도장</span><span><b>계인</b> 2부 첫 장을 맞댄 경계에 반씩</span><span><b>간인</b> 쪽과 쪽 경계에 반씩</span></div>
@@ -5485,7 +5506,7 @@ async function previewInfo(info, app) {
   });
   observer.observe(document.body, { childList: true });
   try {
-    const [bytes, V, [count]] = await Promise.all([buildPdfBytes('all', info, app), import('./viewer.js?v=ca93fb9'), printCounts(info, app)]);
+    const [bytes, V, [count]] = await Promise.all([buildPdfBytes('all', info, app), import('./viewer.js?v=0184706'), printCounts(info, app)]);
     if (!wrap.isConnected) return;
     doc = await V.loadPdfBytes(bytes);
     if (!wrap.isConnected) return doc.destroy();
@@ -6088,7 +6109,7 @@ function ctFindSignSpots(pages, agName) {
 
 // PDF 쪽들을 그리고(날인 위치 표시) 클릭 처리
 async function ctRenderPages(box, bytes, marks, { onPageClick, onMarkClick, sealUrl } = {}) {
-  const V = await import('./viewer.js?v=ca93fb9');
+  const V = await import('./viewer.js?v=0184706');
   const doc = await V.loadPdfBytes(bytes.slice());
   box.innerHTML = '';
   const width = Math.min(760, box.clientWidth || 760);
@@ -6230,7 +6251,7 @@ async function ctEditView(main) {
   };
   const findSign = async (auto) => {
     if (!bytes) return toast('계약서 PDF를 먼저 선택하세요.', true);
-    const V = await import('./viewer.js?v=ca93fb9');
+    const V = await import('./viewer.js?v=0184706');
     const code = c?.agency_code || f.querySelector('[name=agency_code]')?.value;
     const r = ctFindSignSpots(await V.pdfTextItems(await V.loadPdfBytes(bytes.slice())), code ? agencyName(code) : '');
     if (!r.mine.length) return toast(auto ? '서명란 “(인)”을 자동으로 찾지 못했습니다. 문서에서 도장 자리를 직접 눌러 주세요.' : '서명란 “(인)”을 찾지 못했습니다. 문서에서 직접 눌러 지정해 주세요.', true);
