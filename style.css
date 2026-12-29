@@ -2330,8 +2330,9 @@ body { word-break: keep-all; overflow-wrap: break-word; }
 
 /* 커넥트 설치 추이 — 월별 막대와 같은 날짜를 가리키는 달력 */
 .rk-agency { width:100%; }
-.rk-agency [data-rkmode] { flex:1 0 auto; min-height:39px; padding-inline:5px; }
-.rk-agency [data-rkmode="daily"].on { color:#00654b; }
+.rk:has(.rk-search) .rk-agency { flex:1 1 300px; }
+.rk-agency :is([data-rkmode],[data-rk]) { flex:1 0 auto; min-height:39px; padding-inline:5px; }
+.rk-agency :is([data-rkmode="daily"],[data-rk="daily"]).on { color:#00654b; }
 [data-rk-daily] { --green:#006d51; --mint:#53bea0; --note:#566679; font-variant-numeric:tabular-nums; }
 [data-rk-daily] :focus-visible { outline:2px solid #135ece; outline-offset:1px; }
 .cd-month { display:flex; align-items:center; justify-content:center; gap:9px; margin:8px 0; }
