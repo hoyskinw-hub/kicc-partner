@@ -14,7 +14,7 @@ const STEPS = {
     { id: 'staff', need: 'myagency', t: '함께 쓸 직원이 있나요?', d: '안내 문구를 직원에게 보내세요. 직원이 가입하면 대표자님이 승인하고, 볼 메뉴도 정할 수 있습니다.', msg: true, go: '안내 문구 복사', later: '나중에 하기' }],
   staff: (me, agency) => [{ id: 'hi', t: `${me.contact_name || '직원'}님, 반갑습니다`, d: `${agency}에 필요한 본사 공지와 자료를 한곳에서 봅니다.`, go: '시작하기' }, INFO],
   prospect: (me) => [{ id: 'hi', t: `${me.contact_name || '대표자'}님, 반갑습니다`, d: '대리점 개설 신청을 여기에서 합니다. 저장한 내용은 다음에 이어서 쓸 수 있습니다.', go: '다음' },
-    { id: 'order', t: '신청은 이 순서로 합니다', list: ['기본 정보 입력', '결격사유 확인', '서류 인쇄 후 도장 찍기', '사본 올리고 제출하기', '원본을 우편으로 보내기'], go: '다음' },
+    { id: 'order', t: '신청은 이 순서로 합니다', list: ['기본 정보 입력', '결격사유 확인', '서류 인쇄 후 도장 찍기', '사본 올리기', '원본을 우편으로 보내고 발송 정보 입력', '본사에 제출하기'], go: '다음' },
     { id: 'mail', t: '신분증은 여기에 올리지 마세요', d: '아래 서류는 우편으로만 받습니다.', bullets: ['신분증', '주민등록등본', '인감증명서', '재산세 과세증명서', '법인 서류'], go: '확인하고 시작하기' }],
 };
 // 할 일: [이름, 무엇을, 설명, 필요한 메뉴, 끝나는 조건(open=화면을 열면 / data=실제로 하면)]
@@ -104,7 +104,7 @@ export function startGuide({ sb, esc, safeLS, toast, getMe, getPush, openInfo, o
     const show = () => {
       const s = all[at], me = getMe(), seq = all.filter((x, i) => i === at || ok(x)), n = seq.indexOf(s) + 1, last = move(1) >= all.length;
       wrap.querySelector('.sg').dataset.step = s.id;
-      body.innerHTML = `<h3 id="sgT" tabindex="-1">${esc(s.t)}</h3>${s.d ? `<p>${esc(s.d)}</p>` : ''}
+      body.innerHTML = `<div class="sg-step">처음 안내　${n} / ${seq.length}</div><h3 id="sgT" tabindex="-1">${esc(s.t)}</h3>${s.d ? `<p>${esc(s.d)}</p>` : ''}
         ${s.form ? `<label class="field"><span>이름</span><input type="text" name="sgName" maxlength="30" autocomplete="off" value="${esc(me.contact_name || '')}" ${me.role === 'manager' ? 'readonly' : ''}></label>
           <label class="field"><span>연락처</span><input type="tel" name="sgPhone" maxlength="20" autocomplete="off" value="${esc(me.phone || '')}"></label>${me.role === 'manager' ? '<p class="sg-hint">이름이 다르면 총관리자에게 알려 주세요.</p>' : ''}` : ''}
         ${s.msg ? `<div class="sg-msg">${esc(invite())}</div>` : ''}

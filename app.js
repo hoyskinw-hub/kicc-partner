@@ -1,9 +1,10 @@
 import { createClient } from './vendor/supabase.js';   // 외부 CDN 대신 사이트에 둔 사본 (보안: 공급망)
 import { marked } from './vendor/marked.js';
 import DOMPurify from './vendor/purify.js';
-import { renderWorkbook, renderPdfThumb, loadPdfBytes, pdfTextItems } from './viewer.js?v=b4cca45';
-import { startGuide } from './start.js?v=b4cca45';
-import { installGate, installHelp, canInstall } from './install.js?v=b4cca45';
+import { renderWorkbook, renderPdfThumb, loadPdfBytes, pdfTextItems } from './viewer.js?v=1e22445';
+import { startGuide } from './start.js?v=1e22445';
+import { installGate, installHelp, canInstall } from './install.js?v=1e22445';
+import { bindDaily } from './connect-daily.js?v=1e22445';
 
 const cfg = window.PORTAL_CONFIG || {};
 
@@ -795,7 +796,7 @@ async function render() {
     if (st.tab === 'order') return isAdmin() ? viewHome(main, { pendingCnt }) : await viewOrder(main);
     if (st.tab === 'orders') return isAdmin() ? await viewOrdersAdmin(main) : viewHome(main, { pendingCnt });
     if (st.tab === 'easypos' && isSuper() && me.status === 'approved') {
-      const { showProducts } = await import('./easypos.js?v=b4cca45');
+      const { showProducts } = await import('./easypos.js?v=1e22445');
       if (!main.isConnected || !isSuper() || st.tab !== 'easypos') return;
       return showProducts(main, { sb, esc, liveSearch, user: me.id });
     }
@@ -3491,7 +3492,7 @@ async function naverAdminView(el) {
   const takeDed = async (file) => {
     const pv = el.querySelector('#nsPrev'); pv.innerHTML = '<p class="muted">지급차감 엑셀 읽는 중… (20MB 파일은 30초 정도 걸립니다)</p>';
     try {
-      const [X, { parseNaverDed, saveNaverDed, dedCutoff, splitNaverDed, uploadDedSplit }] = await Promise.all([loadXLSX(), import('./naver-ded.js?v=b4cca45')]);
+      const [X, { parseNaverDed, saveNaverDed, dedCutoff, splitNaverDed, uploadDedSplit }] = await Promise.all([loadXLSX(), import('./naver-ded.js?v=1e22445')]);
       const buf = await file.arrayBuffer();
       const P = parseNaverDed(X, buf, dedCutoff(file.name, todayStr()));   // 파일 이름 날짜(…_20261224_…)까지는 확정으로 봄
       const has = new Set(months.map((m) => m.month)), dF = (d) => d.slice(2).replace(/-/g, '.');
@@ -3524,7 +3525,7 @@ async function naverAdminView(el) {
   const take = async (file) => {
     const pv = el.querySelector('#nsPrev'); pv.innerHTML = '<p class="muted">엑셀 읽는 중… (큰 파일은 10초 정도 걸립니다)</p>';
     try {
-      const [X, { parseNaverSettle }] = await Promise.all([loadXLSX(), import('./naver-settle.js?v=b4cca45')]);
+      const [X, { parseNaverSettle }] = await Promise.all([loadXLSX(), import('./naver-settle.js?v=1e22445')]);
       const P = parseNaverSettle(X, await file.arrayBuffer()), A = Object.values(P.agencies);
       const S = (k) => A.reduce((a, x) => a + (x[k] || 0), 0), old = months.find((m) => m.month === P.month);
       pv.innerHTML = `<div class="ns-pv"><b>${P.month}</b> (${esc(P.period)}) · 대리점 ${A.length}곳 · 가맹점 상세 ${nW(P.detail.length)}건
@@ -3999,19 +4000,21 @@ let rankMap = new Map(), rankAuto = new Set(), agDir = new Map();
 // 대리점 화면: 내 순위만 (다른 대리점 이름·수량은 가림)
 function myRankCard(r, error) {
   const date = r?.base_date ? String(r.base_date).slice(5).replace('-', '.') + ' 기준' : '';
-  const tabs = [...RK_MODES, ...(menuOn('settle') ? [['income', '예상 수익']] : [])];
+  const tabs = [...RK_MODES, ...(menuOn('settle') ? [['income', '예상 수익'], ['daily', '설치 추이']] : [])];
   return `<div class="card rk">
     <div class="rk-head"><h3>네이버 커넥트 설치 순위</h3><span class="rk-date">${esc(date)}</span></div>
     <div class="rk-ctl"><div class="rk-seg rk-agency">${tabs.map(([key, label]) =>
       `<button type="button" data-rkmode="${key}" aria-pressed="${key === 't'}" class="${key === 't' ? 'on' : ''}">${label}</button>`).join('')}</div></div>
     <div data-rk-results>${myRankResults(r,'t',error)}</div>
-    <div data-rk-income hidden></div></div>`;
+    <div data-rk-income hidden></div><div data-rk-daily hidden></div></div>`;
 }
 function bindMyRank(root, r, policy, error) {
   const box = root.querySelector('#rkBox');
   if (!box) return;
   const results = box.querySelector('[data-rk-results]');
   const income = box.querySelector('[data-rk-income]');
+  const daily = box.querySelector('[data-rk-daily]');
+  const openDaily = bindDaily(daily, month => sb.rpc('my_connect_daily', { p_month: month }));
   const buttons = box.querySelectorAll('[data-rkmode]');
   buttons.forEach(button => button.addEventListener('click', () => {
     const mode = button.dataset.rkmode;
@@ -4019,8 +4022,11 @@ function bindMyRank(root, r, policy, error) {
       b.classList.toggle('on', b === button);
       b.setAttribute('aria-pressed', String(b === button));
     });
-    results.hidden = mode === 'income';
-    income.hidden = !results.hidden;
+    daily.hidden = mode !== 'daily';
+    box.querySelector('.rk-date').hidden = !daily.hidden;
+    income.hidden = mode !== 'income';
+    results.hidden = !daily.hidden || !income.hidden;
+    if (!daily.hidden) return openDaily();
     if (!results.hidden) results.innerHTML = myRankResults(r, mode, error);
     else if (!income.firstElementChild) {
       income.innerHTML = incomeCard(policy, r, error);
@@ -4887,7 +4893,7 @@ let pdfLibs = null;
 async function pdfKit() {
   if (!pdfLibs) {
     const [pl, fk, pf, df, font] = await Promise.all([import('./vendor/pdf-lib.js'), import('./vendor/fontkit.js'),
-      import('./pdffill.js?v=print2'), import('./docfill.js?v=b4cca45'), fetch('fonts/kr.ttf').then((r) => r.arrayBuffer())]);
+      import('./pdffill.js?v=print2'), import('./docfill.js?v=1e22445'), fetch('fonts/kr.ttf').then((r) => r.arrayBuffer())]);
     pdfLibs = { lib: { PDFDocument: pl.PDFDocument, rgb: pl.rgb, fontkit: fk.default }, ...pf, docData: df.docData, font };
   }
   return pdfLibs;
@@ -5042,7 +5048,7 @@ function guideThenDownload(info, app, which) {
   const root = document.querySelector('#ag');
   (async () => {
     try {
-      const [S, bytes, V] = await Promise.all([guideSlides(info, app, which), buildPdfBytes(which, info, app), import('./viewer.js?v=b4cca45')]);
+      const [S, bytes, V] = await Promise.all([guideSlides(info, app, which), buildPdfBytes(which, info, app), import('./viewer.js?v=1e22445')]);
       const doc = await V.loadPdfBytes(bytes);
       const seal = info.corp_type === '법인' ? '법인인감' : '대표자 인감';
       root.innerHTML = `<div class="ag-key"><span><b>${seal}</b> 인감증명서와 같은 도장</span><span><b>계인</b> 2부 첫 장을 맞댄 경계에 반씩</span><span><b>간인</b> 쪽과 쪽 경계에 반씩</span></div>
@@ -5257,7 +5263,7 @@ async function previewInfo(info, app) {
   });
   observer.observe(document.body, { childList: true });
   try {
-    const [bytes, V, [count]] = await Promise.all([buildPdfBytes('all', info, app), import('./viewer.js?v=b4cca45'), printCounts(info, app)]);
+    const [bytes, V, [count]] = await Promise.all([buildPdfBytes('all', info, app), import('./viewer.js?v=1e22445'), printCounts(info, app)]);
     if (!wrap.isConnected) return;
     doc = await V.loadPdfBytes(bytes);
     if (!wrap.isConnected) return doc.destroy();
@@ -5393,6 +5399,7 @@ async function viewOnboard(main) {
   const req = states.filter((x) => x.required);
   const ready = req.filter((x) => x.done).length;
   const canSubmit = editable && !!me.sales_manager_id && ready === req.length;
+  const nextDoc = states.find(x => x.hq === 'revise') || req.find(x => !x.done);
   const banner = {
     draft: app._reopened ? ['warn', `<b>수정 중입니다.</b> 고칠 부분을 고친 뒤 아래 <b>[본사에 제출]</b>을 다시 눌러 주세요.${app.hq_note ? `<div class="ob-note">${esc(app.hq_note)}</div>` : ''}`] : ['info', '① 기본 정보 입력 → ② 결격사유 확인 → ③ 서류 출력·날인 → ④ 사본 올리기 → ⑤ 원본 우편 발송 순서로 진행한 뒤 <b>제출</b>을 눌러 주세요. 저장한 내용은 다음에 들어와도 남아 있습니다.'],
     revise: ['warn', `<b>본사에서 보완을 요청했습니다.</b>${app.hq_note ? `<div class="ob-note">${esc(app.hq_note)}</div>` : ''}표시된 서류를 고친 뒤 다시 제출해 주세요.`],
@@ -5425,6 +5432,7 @@ async function viewOnboard(main) {
     <div class="ob-progress"><div class="ob-bar"><i style="width:${req.length ? Math.round(ready / req.length * 100) : 0}%"></i></div>
       <span>필수 단계 <b>${ready}</b> / ${req.length}</span></div>
 
+    ${editable && nextDoc ? `<button class="ob-jump" type="button"><span>${nextDoc.hq === 'revise' ? '보완 요청' : '다음 필수 항목'}</span><b>${esc(nextDoc.t.title)} ›</b></button>` : ''}
     <div class="ob-docs">
       ${art(S.apply, 1, `${S.apply.doc ? `<div class="ob-sum">${esc(info.corp_type || '')}사업자 · ${esc(info.agency || '')} · 대표 ${esc(info.rep || '')} · 연대보증인 ${esc(info.g_name || '-')}</div>` : ''}
         ${editable ? `<button class="btn ${S.apply.done ? '' : 'primary'} small" data-info>${S.apply.doc ? '내용 수정' : '작성하기'}</button>` : fixBtn('apply')}`)}
@@ -5457,6 +5465,15 @@ async function viewOnboard(main) {
 
   bindDownloads(main);
   bindMakeDocs(main, info, app);
+  const jump = main.querySelector('.ob-jump');
+  if (jump) {
+    const doc = [...main.querySelectorAll('.ob-doc[data-k]')].find(d => d.dataset.k === nextDoc.t.key);
+    if (!doc) jump.remove();
+    else jump.onclick = () => {
+      doc.tabIndex = -1; doc.focus({ preventScroll: true });
+      doc.scrollIntoView({ block: 'center', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+    };
+  }
   main.querySelectorAll('[data-rmfile]').forEach((b) => b.onclick = async () => {
     if (!confirm('이 첨부파일을 삭제할까요?')) return;
     await sb.storage.from(BUCKET).remove([b.dataset.path]);
@@ -5837,7 +5854,7 @@ function ctFindSignSpots(pages, agName) {
 
 // PDF 쪽들을 그리고(날인 위치 표시) 클릭 처리
 async function ctRenderPages(box, bytes, marks, { onPageClick, onMarkClick, sealUrl } = {}) {
-  const V = await import('./viewer.js?v=b4cca45');
+  const V = await import('./viewer.js?v=1e22445');
   const doc = await V.loadPdfBytes(bytes.slice());
   box.innerHTML = '';
   const width = Math.min(760, box.clientWidth || 760);
@@ -5979,7 +5996,7 @@ async function ctEditView(main) {
   };
   const findSign = async (auto) => {
     if (!bytes) return toast('계약서 PDF를 먼저 선택하세요.', true);
-    const V = await import('./viewer.js?v=b4cca45');
+    const V = await import('./viewer.js?v=1e22445');
     const code = c?.agency_code || f.querySelector('[name=agency_code]')?.value;
     const r = ctFindSignSpots(await V.pdfTextItems(await V.loadPdfBytes(bytes.slice())), code ? agencyName(code) : '');
     if (!r.mine.length) return toast(auto ? '서명란 “(인)”을 자동으로 찾지 못했습니다. 문서에서 도장 자리를 직접 눌러 주세요.' : '서명란 “(인)”을 찾지 못했습니다. 문서에서 직접 눌러 지정해 주세요.', true);
