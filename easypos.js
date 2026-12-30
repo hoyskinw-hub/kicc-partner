@@ -25,7 +25,7 @@ export async function showProducts(main, { sb, esc, liveSearch, user, ready }) {
   const [{ data: profile, error }, { openTrial }] = await Promise.all([
     sb.from('profiles').select('id,role,status').eq('id', user).single()
       .then(result => { profileMs = performance.now() - start; return result; }),
-    import('./easypos-web.js?v=3c0d91e').then(module => { filesMs = performance.now() - start; return module; }),
+    import('./easypos-web.js?v=c3ae9c2').then(module => { filesMs = performance.now() - start; return module; }),
   ]);
   if (!main.isConnected) return;
   if (error || profile?.id !== user || profile.role !== 'admin' || profile.status !== 'approved') {
