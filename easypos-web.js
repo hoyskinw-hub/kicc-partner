@@ -770,7 +770,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     prep.remove();
     const id = session;
     const stores = new Map();
-    let permitted, pilot = '', directPhoto = false;
+    let permitted = new Map(), managed = false, pilot = '', directPhoto = false;
     let pending, queued, finished = false, timer, failures = 0, limit = 50;
     const current = () => session === id && root.isConnected && !target;
     steps.innerHTML = `<div data-picker hidden>
@@ -785,9 +785,29 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     const picker = get('[data-picker]'), input = get('.ep-line input'), list = get('.ep-shops');
     const retry = get('[data-retry]'), count = get('[data-count]');
     const pilotNote = get('[data-pilot-note]');
-    const permittedShop = shop => permitted && shop.hq === '000' && shop.store === permitted.store && shop.shop === permitted.shop;
-    const canOpen = shop => pilot && pilot === shop.hq + shop.store && (!localImage || directPhoto) &&
-      (!browserless || permittedShop(shop));
+    const canOpen = shop => (!localImage || directPhoto) && (browserless ?
+      permitted.get(shop.hq + shop.store) === shop : pilot && pilot === shop.hq + shop.store);
+    function bindShops(result, initial) {
+      const multi = Array.isArray(result.directStores);
+      if (initial) managed = multi;
+      const ids = new Set(multi ? result.directStores : [result.directStore]);
+      const candidates = new Map(), next = new Map();
+      for (const shop of result.stores) {
+        const key = shop.hq + shop.store;
+        if (shop.hq !== '000' || typeof shop.store !== 'string' || !/^\d{6}$/.test(shop.store) ||
+            typeof shop.shop !== 'string' || !shop.shop || !ids.has(key)) continue;
+        candidates.set(key, candidates.has(key) ? null : shop);
+      }
+      // A refresh can only revoke entries from the original signed-in list.
+      for (const [key, shop] of candidates) {
+        if (shop && multi === managed && (initial || permitted.get(key)?.shop === shop.shop)) {
+          next.set(key, shop);
+          stores.set(key, shop);
+        }
+      }
+      permitted = next;
+      directPhoto = result.directPhoto === true;
+    }
     function showTimes(initial) {
       if (!timing) return;
       const server = timing.server;
@@ -827,8 +847,10 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       const q = normalize(input.value);
       if (browserless) {
         pilotNote.hidden = false;
-        pilotNote.textContent = !pilot ? '관리 매장에 시험 대상 매장이 없습니다. 목록과 검색만 이용할 수 있습니다.' :
+        pilotNote.textContent = !permitted.size ? (managed ? '전환 가능한 관리 매장이 없습니다. 목록과 검색만 이용할 수 있습니다.' :
+          '관리 매장에 시험 대상 매장이 없습니다. 목록과 검색만 이용할 수 있습니다.') :
           localImage && !directPhoto ? '이 매장은 사진을 지원하지 않습니다. 연결을 종료한 뒤 사진 없이 다시 로그인하세요.' :
+          managed ? '관리 매장 ' + permitted.size.toLocaleString('ko-KR') + '곳 선택 가능 · 선택하면 상품 등록 권한을 확인합니다.' :
           '지정 매장 한 곳에만 등록할 수 있습니다. 다른 매장은 조회만 가능합니다.';
       }
       const matches = [];
@@ -851,9 +873,13 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
           if (canOpen(shop)) {
             b.dataset.direct = '';
             b.style.borderColor = 'var(--brand-dark)';
-            b.querySelector('small').append(' · 등록 가능');
+            b.querySelector('small').append(managed ? ' · 선택 가능' : ' · 등록 가능');
             b.addEventListener('click', () => select(shop, true));
-          } else b.disabled = true;
+          } else {
+            b.disabled = true;
+            if (managed) b.querySelector('small').append(shop.hq !== '000' ? ' · 본부 매장 조회 전용' :
+              localImage && !directPhoto ? ' · 사진 미지원' : ' · 전환 계정 확인 필요');
+          }
         } else b.addEventListener('click', () => select(shop));
         rows.append(b);
         if (!browserless && canOpen(shop)) {
@@ -880,7 +906,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     }
     function select(shop, test = false) {
       if (!current() || busy || queued) return;
-      if (browserless && (!test || pending || !canOpen(shop) || stores.get(pilot) !== shop)) return;
+      if (browserless && (!test || pending || !canOpen(shop) || stores.get(shop.hq + shop.store) !== shop)) return;
       clearTimeout(timer);
       input.blur();
       const opened = performance.now();
@@ -946,16 +972,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         if (!result.ok) throw Error();
         failures = 0;
         if (browserless) {
-          if (op === 'directory' && /^000[0-9]{6}$/.test(result.directStore || '')) {
-            const candidates = result.stores.filter(s => s.hq === '000' && '000' + s.store === result.directStore);
-            // Only the login reply can authorize one store. Refreshes cannot switch it.
-            if (initial && candidates.length === 1) permitted = candidates[0];
-            if (candidates.length === 1 && permittedShop(candidates[0])) {
-              pilot = result.directStore;
-              directPhoto = result.directPhoto === true;
-              stores.set(pilot, candidates[0]); // Keep the only selectable store above the fold.
-            }
-          }
+          if (op === 'directory') bindShops(result, initial);
         } else if (registerV1 && compact && /^000[0-9]{6}$/.test(result.directStore || '')) {
           pilot = result.directStore;
           directPhoto = result.directPhoto === true;
@@ -1051,6 +1068,16 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       };
       if (result.detail === 'touch_layout' && typeof result.reason === 'string' && Object.hasOwn(reasons, result.reason)) {
         return reasons[result.reason] + stageHint('touch_layout_' + result.reason);
+      }
+      const gridReasons = {
+        group:'분류 코드', order:'칸 번호', page:'쪽 번호', row:'행 번호', column:'열 번호',
+        product:'상품 코드', owner:'키 소유 구분', format:'항목 형식', duplicate:'중복된 위치',
+        position:'칸 번호와 좌표', mismatch:'선택한 분류', code:'기존 상품 코드'
+      };
+      if (['touch_grid_schema', 'touch_grid_rows'].includes(result.detail) &&
+          typeof result.reason === 'string' && Object.hasOwn(gridReasons, result.reason)) {
+        return '터치키판에서 다음 항목을 확인할 수 없습니다. ' + gridReasons[result.reason] +
+          stageHint('touch_grid_' + result.reason);
       }
       return messages.touch_unavailable + (touchStages.has(result.detail) ? stageHint(result.detail) : '');
     }
