@@ -88,6 +88,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
   const localPreview = prep.querySelector('img'), clearPhoto = get('[data-clear-photo]');
   const formatter = new Intl.NumberFormat('ko-KR');
   let localImage = '', preparing = false, compact = false;
+  let registerV1 = false, direct = false, activeRegistration;
   function formatPrice(price) {
     const digits = price.value.replace(/,/g, '');
     if (!/^[0-9]{1,10}$/.test(digits)) return;
@@ -122,7 +123,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       const value = await photo(localFile.files[0]);
       if (prep.isConnected && root.isConnected) setLocalPhoto(value);
     } catch {
-      localNote.textContent = (localImage ? '기존 사진을 유지합니다. ' : '') + '16MB 이하 JPG, PNG, WebP 사진을 선택하세요.';
+      localNote.textContent = (localImage ? '기존 사진을 유지합니다. ' : '') + '가로와 세로가 각각 48픽셀 이상인 16MB 이하 JPG, PNG, WebP 사진을 선택하세요.';
     } finally {
       localFile.value = '';
       preparing = localFile.disabled = clearPhoto.disabled = false;
@@ -146,10 +147,10 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     if (s?.user.id !== user) throw Error();
     return 'Bearer ' + s.access_token;
   }
-  async function request(data, key = session) {
+  async function request(data, key = session, signal) {
     const res = await fetch(endpoint + '/action',{credentials:'omit', referrerPolicy:'no-referrer',method:'POST', redirect:'error', cache:'no-store',
       headers:{'Content-Type':'application/json','X-Partner-Session':await token(),'X-Trial':key || ''},
-      body:JSON.stringify(data)});
+      body:JSON.stringify(data), signal});
     return res.json();
   }
   for (const type of ['pointerdown','keydown','input']) {
@@ -173,6 +174,13 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     if (queue.queued) request({op:'cancel_wait', attempt:queue.attempt}, '').catch(() => {});
   }
   function stop(text) {
+    if (get('[data-delete-pending]')) text ??= '연결이 종료됐습니다. 이지포스에서 상품의 삭제 여부를 확인하세요.';
+    registerV1 = direct = false;
+    if (activeRegistration) {
+      activeRegistration.abort();
+      activeRegistration = null;
+      lockAction(false);
+    }
     cancelWait(waiting);
     cancelWait(reservation);
     reservation = null;
@@ -279,7 +287,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     welcome.hidden = many;
     batch.hidden = !many;
     if (many) {
-      const {openBatch} = await import('./easypos-batch.js?v=c3ae9c2');
+      const {openBatch} = await import('./easypos-batch.js?v=68f6d9c');
       if (many && root.isConnected) openBatch(batch, {sb, user, esc, liveSearch, photo, request, signIn, tell});
     } else batch.replaceChildren();
   }
@@ -289,6 +297,8 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
   observer.observe(document.body, {subtree:true,childList:true});
   const facts = new Map();
   const messages = {
+    direct_select:'직접 연결 상태를 확인할 수 없습니다. 연결을 종료한 뒤 다시 로그인하세요.',
+    direct_unavailable:'이지포스에서 매장과 등록 권한을 확인할 수 없어 직접 연결을 종료했습니다. 저장한 상품은 없습니다.',
     denied:'총관리자 권한과 로그인 유효 시간을 확인하세요.',
     other_window:'다른 창에서 순서를 기다리고 있습니다. 그 창에서 계속하거나 대기를 취소하세요.',
     full:'지금은 동시에 쓸 수 있는 자리가 모두 찼습니다. 잠시 후 다시 시도하세요.',
@@ -306,7 +316,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     leave:'매장 목록으로 돌아가지 못했습니다. 연결을 종료하고 다시 로그인하세요.',
     keymenu:'이지포스 터치키 메뉴를 열지 못했습니다.',
     group:'이 터치키 분류를 매장에서 찾지 못했습니다.',
-    layout:'이 매장은 터치키 배열이 6×5가 아니라 여기서 배치할 수 없습니다. 이지포스에서 넣어 주세요.',
+    layout:'매장의 터치키 배열을 확인하지 못했습니다. 다시 조회하거나 이지포스에서 배치하세요.',
     lookup:'터치키 상품 목록에서 방금 등록한 상품을 찾지 못했습니다.',
     login:'이지포스에 로그인하지 못했습니다. 아이디와 비밀번호를 확인하세요.',
     session:'이미 접속 중인 계정입니다.',
@@ -322,28 +332,50 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     save:'저장 결과를 확인하지 못했습니다. 다시 등록하지 말고 결과만 조회하세요.',
     saved:'상품이 아직 확인되지 않습니다. 잠시 후 결과만 다시 조회하세요.'
   };
+  function lockAction(value) {
+    busy = steps.inert = start.disabled = end.disabled = value;
+  }
+  const stageHint = detail => typeof detail === 'string' && /^[a-z_]{1,25}$/.test(detail) ? ' (' + detail + ')' : '';
   async function run(data, done, message = '처리하고 있습니다…', rejected) {
     if (busy) return;
     const activeSession = session;
-    busy = steps.inert = start.disabled = end.disabled = true;
+    lockAction(true);
+    let controller, deadline;
+    if (['register','direct_register','registration_status','direct_status','direct_delete','direct_delete_status'].includes(data.op)) {
+      controller = activeRegistration = new AbortController();
+      // A client timeout does not cancel a save at the store. Reconcile by ID only.
+      deadline = setTimeout(() => controller.abort(), data.op.endsWith('register') ? 125000 : 30000);
+    }
     tell(message, 'busy');
     const error = messages[data.op] || '작업을 마치지 못했습니다. 연결 상태를 확인하세요.';
     try {
-      const result = await request(data);
+      const result = await request(data, activeSession, controller?.signal);
       if (session !== activeSession || !root.isConnected) return;
       if (!result.ok) {
+        if (data.op === 'direct_select') return stop(messages.direct_unavailable + stageHint(result.detail));
+        if (controller && result.status === 'denied') {
+          if (data.op.startsWith('direct_delete')) return stop('연결이 종료됐습니다. 이지포스에서 상품의 삭제 여부를 확인하세요.');
+          return stop('권한이나 로그인 상태를 확인하지 못해 연결을 종료했습니다. 이지포스에서 등록 여부를 먼저 확인하세요.');
+        }
         if (result.status === 'denied') stop();
         else if (rejected) rejected(result.status, result);
-        tell((messages[result.status] || error) + (result.detail ? ' (' + result.detail + ')' : ''), 'error');
+        if (!direct) tell((messages[result.status] || error) + (result.detail ? ' (' + result.detail + ')' : ''), 'error');
         return;
       }
       tell('');
       if (done) await done(result);
       return result;
     } catch {
-      if (session === activeSession && root.isConnected) tell(error, 'error');
+      if (session === activeSession && root.isConnected) {
+        if (data.op === 'direct_select') return stop(messages.direct_unavailable);
+        tell(error, 'error');
+      }
     } finally {
-      busy = steps.inert = start.disabled = end.disabled = false;
+      clearTimeout(deadline);
+      if (!controller || controller === activeRegistration) {
+        if (controller) activeRegistration = null;
+        lockAction(false);
+      }
     }
   }
   click('[data-single]', () => mode(false));
@@ -351,6 +383,10 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
   click('[data-back]', () => { if (!busy) stop(''); });
   click('[data-end]', () => {
     if (waiting || reservation) stop('대기를 종료했습니다. 미리 입력한 상품은 이 화면에 남아 있습니다.');
+    else if (direct && get('[data-direct-close]')) get('[data-direct-close]').click();
+    else if (get('[data-check]')?.hidden === false) {
+      if (confirm('저장 결과를 아직 확인하지 못했습니다. 연결을 종료하면 이지포스에서 직접 확인해야 합니다. 종료할까요?')) stop();
+    }
     else if (confirm('이지포스 연결을 종료할까요? 저장 전 입력은 사라집니다.')) stop();
   });
   click('[data-size]', () => {
@@ -397,6 +433,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       queue.queued = false;
       session = result.session;
       compact = result.compact === true;
+      registerV1 = result.registerV1 === true && !many;
       const RFB = compact ? null : (await loadViewer()).default;
       const bearer = await token();
       if (opening !== mine || !root.isConnected) throw Error();
@@ -603,6 +640,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     prep.remove();
     const id = session;
     const stores = new Map();
+    let pilot = '', directPhoto = false;
     let pending, queued, finished = false, timer, failures = 0, limit = 50;
     const current = () => session === id && root.isConnected && !target;
     steps.innerHTML = `<div data-picker hidden>
@@ -640,6 +678,15 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
           esc(shop.hq) + ' / ' + esc(shop.store) + '</small>';
         b.addEventListener('click', () => select(shop));
         list.append(b);
+        if (pilot && pilot === shop.hq + shop.store && (!localImage || directPhoto)) {
+          const test = document.createElement('button');
+          test.className = 'btn';
+          test.dataset.direct = '';
+          test.innerHTML = '<strong>직접 등록 시험 · ' + esc(shop.shop) +
+            '</strong><small>미사용 1건' + (localImage ? ' · 사진 포함' : '') + '</small>';
+          test.addEventListener('click', () => select(shop, true));
+          list.append(test);
+        }
       }
       if (matches.length > limit) {
         const b = document.createElement('button');
@@ -652,18 +699,28 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         '검색 결과가 없습니다. 매장코드 6자리로도 조회할 수 있습니다.' : '다음 매장에서 찾고 있습니다…';
       list.scrollTop = pos;
     }
-    function select(shop) {
+    function select(shop, test = false) {
       if (!current() || busy || queued) return;
       clearTimeout(timer);
       input.blur();
       const opened = performance.now();
-      const choose = () => run({op:'select', target:shop}, () => {
+      const choose = () => run({op:test ? 'direct_select' : 'select', target:shop}, result => {
+        if (test && (result.direct !== true || !result.categories?.length || !result.tax ||
+            localImage && result.photoEnabled !== true)) {
+          return stop('직접 연결을 확인하지 못해 종료했습니다. 상품은 저장되지 않았습니다.');
+        }
+        direct = test;
+        if (test) facts.set(shop, {categories:result.categories, tax:result.tax, boards:new Map(),
+          photoEnabled:result.photoEnabled === true, touchEnabled:result.touchEnabled === true,
+          deleteEnabled:result.deleteEnabled === true,
+          memoryKiB:result.memoryKiB, stagesMs:result.stagesMs});
         marks.shop = since(opened);
         target = shop;
         last = {};
         banner = '';
         product();
-      }, shop.shop + ' 매장을 여는 중입니다. 30초쯤 걸릴 수 있습니다…');
+      }, test ? '매장 권한을 확인하고 서버 브라우저를 종료하고 있습니다…' :
+        shop.shop + ' 매장을 여는 중입니다. 30초쯤 걸릴 수 있습니다…');
       if (pending) {
         queued = choose;
         tell(shop.shop + ' 선택 중…');
@@ -676,6 +733,8 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       pending = true;
       retry.hidden = true;
       if (op === 'directory') {
+        pilot = '';
+        directPhoto = false;
         stores.clear();
         list.replaceChildren();
         count.textContent = '';
@@ -703,6 +762,10 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         }
         if (!result.ok) throw Error();
         failures = 0;
+        if (registerV1 && compact && /^000[0-9]{6}$/.test(result.directStore || '')) {
+          pilot = result.directStore;
+          directPhoto = result.directPhoto === true;
+        }
         for (const s of result.stores) stores.set(s.hq + s.store, s);
         if (marks.login && !marks.list) marks.list = since(marks.login);
         finished = op === 'stores' || !result.more;
@@ -767,7 +830,15 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     line = job.catch(() => {});
     return job;
   }
-  const why = result => (messages[result.status] || '이지포스 화면에서 확인하지 못했습니다.') + (result.detail ? ' (' + result.detail + ')' : '');
+  const why = result => (messages[result.status] || '이지포스 화면에서 확인하지 못했습니다.') +
+    (direct ? stageHint(result.detail) : result.detail ? ' (' + result.detail + ')' : '');
+  function boardColumns(result) {
+    const slots = result?.used;
+    if (!Array.isArray(slots) || !slots.every(v => typeof v === 'boolean')) return 0;
+    const fallback = slots.length === 22 ? 4 : slots.length === 28 ? 5 : 0;
+    const columns = result.columns === undefined ? fallback : result.columns;
+    return fallback && (columns === fallback || columns === 6) ? columns : 0;
+  }
   function product() {
     item = code = null;
     image = '';
@@ -801,15 +872,29 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         <button type="button" class="btn block" data-check hidden>저장 결과만 다시 조회</button>
       </form><div data-keys hidden></div>`;
     const form = get('[data-product]'), area = get('[data-keys]');
+    // Read once per store, then kept for the following products.
+    const shop = facts.get(target) || facts.set(target, {boards:new Map()}).get(target);
+    if (direct) {
+      get('[data-leave]').hidden = true;
+      form.querySelector('.ep-extra').closest('.field').hidden = !shop.photoEnabled;
+      form.querySelector('[type=file]').disabled = !shop.photoEnabled;
+      form.querySelector('.ep-position').hidden = !shop.touchEnabled;
+      form.querySelector('.ep-keep').hidden = true;
+      form.insertAdjacentHTML('afterbegin', '<p class="ep-hint" data-direct-note>직접 등록 시험 · 실제 매장에 미사용 상품 1건을 저장합니다.<small data-delete-advice></small></p>');
+    }
     form.querySelector('[data-continue]').checked = !!last.continuous;
     const file = get('[type=file]'), preview = get('.ep-file img'), remove = get('[data-remove]');
     const {product:title, price} = form.elements, save = get('[data-save]'), check = get('[data-check]');
     const box = get('[data-categories]'), touch = get('[data-touch]'), board = get('[data-board]');
     const review = get('[data-review]'), photoNote = get('[data-photo-note]');
-    // Read once per store, then kept for the following products.
-    const shop = facts.get(target) || facts.set(target, {boards:new Map()}).get(target);
     let category = '', tax = '', photoBusy = false, keysPending = false, note = [];
-    let group = last.group ?? '', page = 0, position = 0, look = 0;
+    let group = direct ? '' : last.group ?? '', page = 0, position = 0, look = 0, size, columns;
+    function deleteAdvice() {
+      if (!shop.deleteEnabled) return '삭제 권한을 확인하지 못해 파트너스에서 직접 삭제할 수 없습니다.';
+      if (image || group) return '사진 또는 터치키를 선택한 상품은 파트너스에서 직접 삭제할 수 없습니다. ' +
+        '연결 실패 시에도 상품은 남을 수 있습니다.' + (group ? ' 다른 기기에서 터치키를 편집 중이면 저장하지 마세요.' : '');
+      return '등록이 확인되면 연결을 종료하기 전에 직접 삭제할 수 있습니다. 사진이나 터치키를 선택하면 삭제할 수 없습니다.';
+    }
 
     const waitText = text => '<p class="ep-hint" data-wait>' + text + '</p>';
     function failed(host, text, result, again) {
@@ -858,7 +943,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         keysPending = true;
         label();
         touch.innerHTML = waitText('터치키판을 불러오고 있습니다…');
-        const result = await quiet({op:'keys', target});
+        const result = await quiet({op:direct ? 'direct_groups' : 'keys', target});
         if (!form.isConnected) return;
         if (result.status === 'denied') return stop();
         keysPending = false;
@@ -869,7 +954,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         }
         shop.groups = result.groups;
       }
-      if (group === '' && last.group === undefined || group && !shop.groups.includes(group)) group = shop.groups[0];
+      if (!direct && (group === '' && last.group === undefined || group && !shop.groups.includes(group))) group = shop.groups[0];
       chips(touch, [...shop.groups.map(g => [g, g]), ['', '안 넣기']], group, g => { group = last.group = g; showBoard(0); }, '터치키 분류');
       showBoard(0);
     }
@@ -881,6 +966,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     async function showBoard(number) {
       const mine = ++look, wanted = group, grid = get('.ep-grid'), pages = get('[data-board] select');
       position = page = 0;
+      size = columns = undefined;
       board.hidden = !wanted;
       keysPending = !!wanted;
       label();
@@ -891,19 +977,24 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         grid.replaceChildren();
         pages.hidden = true;
         get('[data-spot]').textContent = '빈칸을 보고 있습니다…';
-        result = await quiet({op:'board', target, group:wanted, page:number});
+        result = await quiet({op:direct ? 'direct_grid' : 'board', target, group:wanted, page:number});
         if (!form.isConnected || mine !== look) return;
         if (result.status === 'denied') return stop();
-        if (!result.ok) {
+        const validPage = Number.isInteger(result.page) && Number.isInteger(result.count) && result.page >= 1 &&
+          result.page <= result.count && result.count <= 99 && (!number || result.page === number);
+        if (!result.ok || !boardColumns(result) || direct && !validPage) {
           keysPending = false;
           label();
-          get('[data-spot]').textContent = '이 분류의 터치키판을 읽지 못했습니다. ' + why(result) + ' 다른 분류를 고르거나 안 넣기를 누르세요.';
+          get('[data-spot]').textContent = (result.ok ? messages.layout : why(result)) + ' 다른 분류를 고르거나 안 넣기를 누르세요.';
           return;
         }
         shop.boards.set(key(number), result);
         shop.boards.set(key(result.page), result);
       }
       keysPending = false;
+      size = result.used.length;
+      columns = result.columns;
+      grid.style.gridTemplateColumns = 'repeat(' + boardColumns(result) + ', minmax(0, 1fr))';
       page = result.page;
       position = result.used.indexOf(false) + 1;
       pages.hidden = false;
@@ -923,7 +1014,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       spot();
     }
     loadCategories();
-    loadKeys();
+    if (!direct || shop.touchEnabled) loadKeys();
 
     function entry() {
       const name = title.value.trim().replace(/\s+/g, ' '), digits = price.value.replace(/,/g, '');
@@ -944,6 +1035,13 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       save.textContent = photoBusy ? '사진 준비 중…' : keysPending ? '터치키 조회 중…' : next ?
         formatter.format(next.price) + '원으로 등록' + (group && position ? ' · 터치키 ' + page + '쪽 ' + position + '번' :
           !group ? ' · 터치키 없이' : '') : '등록';
+      if (direct) {
+        get('[data-delete-advice]').textContent = deleteAdvice();
+        if (!photoBusy && !keysPending) {
+          save.textContent = next ? formatter.format(next.price) + '원 · 미사용 상품 등록' : '미사용 상품 등록';
+          save.disabled = !next || !category;
+        }
+      }
     }
     price.addEventListener('input', () => {
       formatPrice(price);
@@ -987,7 +1085,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       } catch {
         if (form.isConnected) {
           photoNote.textContent = (image ? '이전 사진을 유지합니다. ' : '사진을 불러오지 못했습니다. ') +
-            '16MB 이하 JPG, PNG, WebP 사진을 선택하세요.';
+            '가로와 세로가 각각 48픽셀 이상인 16MB 이하 JPG, PNG, WebP 사진을 선택하세요.';
         }
       } finally {
         file.value = '';
@@ -1006,10 +1104,73 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         '매장 목록으로 돌아가고 있습니다…');
     });
 
-    let began, spent = 0;
+    let began, spent = 0, registrationId;
+    function recheckOnly() {
+      form.inert = false;
+      [title, price, file, remove, ...form.querySelectorAll('.field button, select')].forEach(el => { el.disabled = true; });
+      save.hidden = true;
+      check.hidden = false;
+    }
+    async function register(checking = false) {
+      const job = checking ? {op:direct ? 'direct_status' : 'registration_status', id:registrationId, target} : {
+        op:direct ? 'direct_register' : 'register', id:registrationId, target, item, category, tax, photo:image,
+        key:group ? {group, page, position, size, columns} : null
+      };
+      let failure;
+      const result = await run(job, null, checking ? '저장 결과만 조회하고 있습니다…' :
+        '이지포스에 등록하고 선택한 항목을 확인하고 있습니다…', (_, error) => { failure = error; });
+      if (!form.isConnected) return;
+      if (!checking && failure?.ok === false && failure.safe === true &&
+          (failure.id === undefined || failure.id === registrationId)) {
+        registrationId = item = null;
+        form.inert = false;
+        let reason = failure.status === 'photo' ? '사진을 확인할 수 없습니다. 사진을 바꾸거나 삭제하세요.' :
+          ['category','exists','similar','item','layout'].includes(failure.status) ? messages[failure.status] : '입력 내용을 확인하세요.';
+        if (failure.tax && failure.tax !== tax) {
+          get('[data-tax]').textContent = shop.tax = tax = failure.tax;
+          reason = '과세 설정이 바뀌었습니다. 변경된 내용을 확인한 뒤 등록하세요.';
+        } else if (failure.status === 'category') {
+          if (direct) return stop('매장 분류가 변경되어 저장하지 않았습니다. 다시 로그인해 분류를 확인하세요.');
+          delete shop.categories;
+          last.category = category = '';
+          loadCategories();
+        } else if (failure.status === 'full') {
+          reason = '연결을 종료한 뒤 다시 로그인하세요.';
+        } else if (direct && failure.status === 'draft') {
+          reason = '상품 정보를 확인하지 못했습니다.' + stageHint(failure.detail);
+        }
+        label();
+        return tell('저장하지 않았습니다. ' + reason, 'error');
+      }
+      const validCode = direct ? /^(?!000000$)[0-9]{6}$/ : /^[A-Za-z0-9_-]{1,40}$/;
+      if (result?.ok !== true || (direct && result.direct !== true) || result.id !== registrationId ||
+          typeof result.code !== 'string' || !validCode.test(result.code)) {
+        recheckOnly();
+        get('[data-leave]').disabled = true;
+        return tell('상품 저장 여부를 확인하지 못했습니다. 다시 등록하지 마세요. 잠시 후 저장 결과만 조회하세요.', 'error');
+      }
+      code = result.code;
+      get('[data-leave]').disabled = false;
+      last.category = category;
+      if (direct) note.push('직접 등록 확인 · 미사용');
+      if (image) {
+        note.push(result.photo === 'verified' ? '사진 등록 확인' :
+          result.photo === 'not_started' ? '⚠ 사진 미등록' : '⚠ 사진 미확인');
+      } else if (result.photo !== 'skipped') note.push('⚠ 사진 처리 결과가 요청과 다릅니다.');
+      if (group) {
+        const where = group + ' ' + page + '쪽 ' + position + '번';
+        rememberKey(group, page, position, result.key === 'verified');
+        note.push(result.key === 'verified' ? '터치키 ' + where + ' 확인' :
+          result.key === 'occupied' ? '⚠ 터치키 미등록 · ' + where + '은 이미 사용 중입니다.' :
+          result.key === 'not_started' ? '⚠ 터치키 미등록' : '⚠ 터치키 미확인 · ' + where);
+      } else note.push(result.key === 'skipped' ? '터치키 안 넣음' : '⚠ 터치키 처리 결과가 요청과 다릅니다.');
+      const elapsed = Number.isSafeInteger(result.elapsedMs) && result.elapsedMs >= 0 ?
+        ' · 서버 처리 ' + (result.elapsedMs / 1000).toFixed(1) + '초' : '';
+      return finish((checking ? '저장 결과 재조회' : '응답까지 ' + since(began)) + elapsed, result);
+    }
     form.addEventListener('submit', async e => {
       e.preventDefault();
-      if (busy || photoBusy || keysPending || form.inert || !save.isConnected || save.hidden) return;
+      if (busy || registrationId || photoBusy || keysPending || form.inert || !save.isConnected || save.hidden) return;
       if (!entry()) {
         tell('상품명과 원 단위 판매가를 확인하세요.', 'error');
         return (title.value.trim() ? price : title).focus();
@@ -1029,6 +1190,24 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       await line;
       if (!form.isConnected) return;
       const next = entry();
+      if (registerV1) {
+        if (direct) {
+          if (new TextEncoder().encode(next.name).length > 40 || next.price < 1) {
+            return unlock('직접 등록은 상품명 40바이트 이내, 판매가 1원 이상으로 입력하세요.');
+          }
+          if ((image && !shop.photoEnabled) || (group && !shop.touchEnabled)) return unlock('사진과 터치키 등록 가능 여부를 확인하세요.');
+          if (!confirm(target.shop + ' (' + target.hq + ' / ' + target.store + ')\n' + next.name +
+              ' · ' + formatter.format(next.price) + '원\n' + review.querySelector('span').textContent +
+              '\n' + deleteAdvice() + '\n\n미사용 상품으로 실제 저장할까요?')) return unlock();
+        }
+        if (!crypto.randomUUID) return unlock('브라우저를 업데이트한 뒤 등록하세요. 저장하지 않았습니다.');
+        if (!tax) return unlock('과세 설정을 확인하지 못했습니다. 저장하지 않았습니다.');
+        get('[data-done]')?.remove();
+        registrationId = crypto.randomUUID();
+        item = next;
+        save.textContent = '등록 결과 확인 중…';
+        return register();
+      }
       tell('같은 이름의 상품이 있는지 확인하고 있습니다…', 'busy');
       item = null;
       const ready = await quiet({op:'draft', target, ...next});
@@ -1050,14 +1229,11 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       });
       if (!form.isConnected) return;
       if (result?.code) return complete(result.code);
-      if (form.inert) {
-        form.inert = false;
-        [title, price, file, remove, ...form.querySelectorAll('.field button, select')].forEach(el => { el.disabled = true; });
-        save.hidden = true;
-        check.hidden = false;
-      }
+      if (form.inert) recheckOnly();
     });
     check.addEventListener('click', async () => {
+      if (busy || check.hidden || !form.isConnected) return;
+      if (registrationId) return register(true);
       began = performance.now();
       const result = await run({op:'saved',target,item}, null, '저장 결과를 조회하고 있습니다…');
       if (form.isConnected && result?.code) await complete(result.code);
@@ -1081,16 +1257,17 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       const result = await run({op:'groups',target,item,code}, null, '터치키 분류를 불러오고 있습니다…');
       if (!form.isConnected) return;
       if (!result?.groups?.length) {
-        note.push(result ? '터치키 분류 없음' : '⚠ 터치키 미등록');
+        note.push(result ? '⚠ 터치키 분류 없음 · 미등록' : '⚠ 터치키 미등록');
         return finish();
       }
       // Only the key the operator saw and chose. If it was taken meanwhile, ask again.
       if (result.groups.includes(group)) {
         const grid = await run({op:'grid',target,item,code,group,page}, null, '고른 칸이 비어 있는지 확인하고 있습니다…');
         if (!form.isConnected) return;
-        if (grid?.used[position - 1] === false) return place(group, page, position);
+        const same = boardColumns(grid) && grid.used.length === size && (!columns || grid.columns === columns);
+        if (same && grid.used[position - 1] === false) return place(group, page, position);
         shop.boards.clear();
-        if (grid) tell('고른 칸에 다른 상품이 들어왔습니다. 다른 칸을 골라 주세요.', 'error');
+        if (grid) tell(same ? '고른 칸에 다른 상품이 들어왔습니다. 다른 칸을 골라 주세요.' : messages.layout, 'error');
       }
       spent = performance.now() - began;
       keys(result.groups);
@@ -1115,28 +1292,49 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         note.push('⚠ 터치키 미등록');
         return finish();
       }
-      // Remember the filled key, so the board is ready at once for the next product.
+      rememberKey(group, page, position, !!result);
+      const where = group + ' ' + page + '쪽 ' + position + '번';
+      note.push(result ? '터치키 ' + where : '⚠ 터치키 미확인 · ' + where + '을 포스에서 확인하세요');
+      finish();
+    }
+    // Update only a verified location, otherwise fetch the board afresh next time.
+    function rememberKey(group, page, position, verified) {
       const seen = shop.boards.get(group + '/' + page);
-      if (result && seen) {
+      if (verified && seen) {
         seen.used[position - 1] = true;
         (seen.names ||= [])[position - 1] = item.name;
         if (!seen.used.includes(false)) shop.boards.delete(group + '/0');
       } else shop.boards.clear();
       last.group = group;
-      const where = group + ' ' + page + '쪽 ' + position + '번';
-      note.push(result ? '터치키 ' + where : '⚠ 터치키 미확인 · ' + where + '을 포스에서 확인하세요');
-      finish();
     }
-    function finish() {
+    function measurements(stages, memory) {
+      const times = {createHttp:'이지포스 저장 요청', readHttp:'상품코드 조회 요청', draft:'상품 확인',
+        save:'저장 및 코드 확인', saved:'결과 재조회', photo:'사진 연결 확인', groups:'터치키 분류',
+        grid:'빈칸 조회', key:'터치키 등록 확인', deleteHttp:'이지포스 삭제 요청', deleteReadHttp:'삭제 결과 조회'};
+      const usage = {browser:'브라우저 사용 중', ready:'등록 준비', beforeSave:'저장 직전', afterSave:'저장 직후', peak:'등록 중 표본 최댓값'};
+      const rows = (labels, values, format) => Object.entries(labels)
+        .filter(([id]) => Number.isSafeInteger(values?.[id]) && values[id] >= 0)
+        .map(([id, label]) => '<div>' + label + ' ' + format(values[id]) + '</div>').join('');
+      const ms = rows(times, stages, n => (n / 1000).toFixed(2) + '초');
+      const mib = rows(usage, memory, n => (n / 1024).toFixed(1) + ' MiB');
+      return ms || mib ? '<details><summary>단계별 처리 시간' + (mib ? '과 메모리' : '') + '</summary>' + ms +
+        (mib ? '<strong>전용 서비스 메모리</strong>' + mib : '') + '</details>' : '';
+    }
+    function finish(timing = '등록 ' + since(began - spent), result = {}) {
+      const stages = {...shop.stagesMs, ...result.stagesMs};
+      const memory = {...shop.memoryKiB, ...result.memoryKiB};
       const warn = note.some(n => n.startsWith('⚠'));
-      banner = `<div class="ep-success" data-done${warn ? ' data-warn' : ''}><strong>${esc(item.name)} · ${formatter.format(item.price)}원 등록 완료</strong>
+      banner = `<div class="ep-success" aria-live="polite" data-done${warn ? ' data-warn' : ''}><strong>${esc(item.name)} · ${formatter.format(item.price)}원 ${warn ? '상품 저장됨 · 일부 확인 필요' : '등록 완료'}</strong>
         <span>상품코드 ${esc(code)}</span>${note.map(n => '<span>' + esc(n) + '</span>').join('')}
-        <small>목록 ${esc(marks.list || '-')} · 매장 열기 ${esc(marks.shop || '-')} · 등록 ${since(began - spent)}</small></div>`;
+        ${warn ? '<span>상품을 다시 등록하지 마세요. 이지포스에서 해당 상품코드로 미완료 항목을 확인하세요.</span>' : ''}
+        <small>목록 ${esc(marks.list || '-')} · 매장 열기 ${esc(marks.shop || '-')} · ${esc(timing)}</small>
+        ${measurements(stages, memory)}</div>`;
+      if (direct) return directReceipt(result, stages, memory);
       last.continuous = form.querySelector('[data-continue]').checked;
       if (compact && !last.continuous) {
         const receipt = banner;
         stop('');
-        const closed = warn ? '연결을 종료했습니다. 미확인 항목은 이지포스에서 확인하세요.' : '등록을 마쳐 연결을 종료했습니다.';
+        const closed = warn ? '연결을 종료했습니다.' : '등록을 마쳐 연결을 종료했습니다.';
         welcome.insertAdjacentHTML('beforebegin', '<div data-receipt>' + receipt + '<small>' + closed + '</small></div>');
         return;
       }
@@ -1148,11 +1346,83 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       return again();
     }
 
+    function directReceipt(result, stages, memory) {
+      const saved = {id:registrationId, target:{...target}, code};
+      const store = target.shop + ' (' + target.hq + ' / ' + target.store + ')';
+      const productName = item.name + ' · ' + formatter.format(item.price) + '원';
+      const attached = !!image || !!group;
+      const eligible = shop.deleteEnabled && result.canDelete === true && !attached &&
+        result.photo === 'skipped' && result.key === 'skipped';
+      const reasons = {
+        attachment:'사진 또는 터치키가 연결됐거나 연결 상태를 확인할 수 없어 여기서 삭제할 수 없습니다.',
+        unconfirmed:'저장 응답이 누락되어 이 연결에서 생성한 상품인지 확인할 수 없습니다. 삭제할 수 없습니다.'
+      };
+      progress(2);
+      image = '';
+      preview.removeAttribute('src');
+      shop.boards.clear();
+      steps.innerHTML = `<div data-receipt>
+        <div class="ep-store"><strong>${esc(store)}</strong></div>
+        ${banner}
+        <p class="ep-hint" aria-live="polite" data-delete-info></p>
+        <button type="button" class="btn primary block" data-direct-close>연결 종료</button>
+        ${eligible ? '<button type="button" class="btn danger block" data-direct-delete>방금 등록한 시험 상품 삭제</button>' : ''}
+        <button type="button" class="btn block" data-delete-check hidden>삭제 결과만 다시 조회</button>
+      </div>`;
+      const receipt = get('[data-receipt]'), info = get('[data-delete-info]');
+      const close = get('[data-direct-close]'), lookup = get('[data-delete-check]');
+      info.textContent = eligible ? '종료하면 상품은 매장에 남습니다. 삭제는 지금 등록한 미사용 상품 한 건만 가능합니다.' :
+        !shop.deleteEnabled ? deleteAdvice() : reasons[result.deleteReason] || (attached ? reasons.attachment :
+          '이 연결에서 삭제할 수 있는 미사용 상품인지 확인하지 못했습니다. 이지포스에서 확인하세요.');
+      let attempted = false, deleted = false;
+      close.addEventListener('click', () => {
+        if (busy || !receipt.isConnected) return;
+        if (attempted && !deleted && !confirm('삭제 여부를 확인하지 못했습니다. 종료 후에는 이지포스에서 직접 확인해야 합니다. 종료할까요?')) return;
+        stop(attempted && !deleted ? '연결이 종료됐습니다. 이지포스에서 삭제 여부를 확인하세요.' : '연결을 종료했습니다.');
+      });
+      if (!eligible) return;
+      const removeProduct = get('[data-direct-delete]');
+      removeProduct.addEventListener('click', () => removeDirect(false));
+      lookup.addEventListener('click', () => removeDirect(true));
+      async function removeDirect(checking) {
+        if (busy || deleted || checking !== attempted || !receipt.isConnected) return;
+        if (!checking) {
+          if (!confirm(store + '\n' + productName + '\n상품코드 ' + saved.code +
+              '\n\n방금 등록한 미사용 상품 한 건을 실제로 삭제할까요? 삭제하면 되돌릴 수 없습니다.')) return;
+          // Even a lost response permanently removes the write path for this receipt.
+          attempted = true;
+          receipt.dataset.deletePending = '';
+          removeProduct.remove();
+        }
+        lookup.hidden = true;
+        info.textContent = checking ? '삭제 여부를 확인하고 있습니다…' : '시험 상품을 삭제하고 결과를 확인하고 있습니다…';
+        const answer = await run({op:checking ? 'direct_delete_status' : 'direct_delete', ...saved}, null, info.textContent);
+        if (!receipt.isConnected) return;
+        if (answer?.ok !== true || answer.direct !== true || answer.deleted !== true ||
+            answer.id !== saved.id || answer.code !== saved.code) {
+          tell('');
+          info.textContent = '삭제 여부를 확인하지 못했습니다. 다시 삭제하지 마세요. 잠시 후 결과만 조회하세요.';
+          lookup.hidden = false;
+          return;
+        }
+        deleted = true;
+        delete receipt.dataset.deletePending;
+        lookup.remove();
+        info.textContent = '이지포스에서 시험 상품이 삭제된 것을 확인했습니다.';
+        const done = get('[data-done]');
+        done.querySelector('strong').textContent = productName + ' · 삭제 확인';
+        const previous = done.querySelector('details');
+        previous?.remove();
+        done.insertAdjacentHTML('beforeend', measurements({...stages, ...answer.stagesMs}, {...memory, ...answer.memoryKiB}));
+        if (previous?.open) done.querySelector('details')?.setAttribute('open', '');
+      }
+    }
+
     function keys(groups) {
       progress(2);
       form.hidden = true;
       area.hidden = false;
-      area.innerHTML = `<div class="ep-success"><strong>${esc(item.name)} 등록 완료</strong><span>터치키 위치만 고르면 끝납니다.</span></div>
+      area.innerHTML = `<div class="ep-success"><strong>${esc(item.name)} 상품 저장됨</strong><span>터치키 위치를 선택하세요.</span></div>
         <h3>어느 터치키 분류에 넣을까요?</h3><div class="ep-chips" data-groups></div>
         <div data-slots hidden><div class="ep-layout"><p class="ep-hint">빈칸을 골라 바꿀 수 있습니다.</p>
           <select aria-label="페이지"></select></div><div class="ep-grid"></div>
@@ -1167,8 +1437,13 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         grid.querySelectorAll('button').forEach((b, i) => b.setAttribute('aria-pressed', String(i + 1 === n)));
       };
       async function load(number) {
+        position = 0;
+        go.hidden = true;
+        grid.replaceChildren();
         const result = await run({op:'grid',target,item,code,group,page:number}, null, '빈칸을 찾고 있습니다…');
         if (!grid.isConnected || !result) return;
+        if (!boardColumns(result)) return tell(messages.layout, 'error');
+        grid.style.gridTemplateColumns = 'repeat(' + boardColumns(result) + ', minmax(0, 1fr))';
         get('[data-slots]').hidden = false;
         page.replaceChildren(...Array.from({length:result.count}, (_, i) => new Option((i + 1) + '쪽', String(i + 1))));
         page.value = String(result.page);
