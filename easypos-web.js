@@ -1039,6 +1039,19 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
   }
   function why(result) {
     if (direct && result.status === 'touch_unavailable') {
+      const reasons = {
+        empty:'빈 설정에서 행·열 항목을 확인하지 못했습니다.',
+        unknown:'매장 설정의 항목 이름을 확인하지 못했습니다.',
+        partial:'매장 설정에 필요한 행·열 항목이 일부 없습니다.',
+        conflict:'매장의 터치키 배치 설정이 서로 다릅니다.',
+        type:'터치키판 크기의 데이터 형식이 지원되지 않습니다.',
+        number:'터치키판의 행 또는 열이 정수가 아닙니다.',
+        range:'터치키판의 행 또는 열이 1~12 범위를 벗어났습니다.',
+        small:'터치키판에 이동 키를 제외한 자리가 없습니다.'
+      };
+      if (result.detail === 'touch_layout' && typeof result.reason === 'string' && Object.hasOwn(reasons, result.reason)) {
+        return reasons[result.reason] + stageHint('touch_layout_' + result.reason);
+      }
       return messages.touch_unavailable + (touchStages.has(result.detail) ? stageHint(result.detail) : '');
     }
     return (messages[result.status] || '이지포스에서 확인하지 못했습니다.') +
