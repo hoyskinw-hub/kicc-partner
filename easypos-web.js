@@ -169,6 +169,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
   }
   function cancelWait(queue) {
     if (!queue) return;
+    queue.discard?.();
     queue.wake?.();
     clearTimeout(queue.expiry);
     if (queue.queued) request({op:'cancel_wait', attempt:queue.attempt}, '').catch(() => {});
@@ -287,7 +288,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     welcome.hidden = many;
     batch.hidden = !many;
     if (many) {
-      const {openBatch} = await import('./easypos-batch.js?v=6bfba9a');
+      const {openBatch} = await import('./easypos-batch.js?v=b8e2ee6');
       if (many && root.isConnected) openBatch(batch, {sb, user, esc, liveSearch, photo, request, signIn, tell});
     } else batch.replaceChildren();
   }
@@ -419,8 +420,26 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
   let viewer, reservation;
   const loadViewer = () => viewer ||= import('./vendor/novnc/bundle-v1/rfb.js')
     .catch(() => import('./vendor/novnc/core/rfb.js'));
+  // Overlap the first control connection with server browser startup. No
+  // session, token or input is sent until admission and an identity recheck.
+  const controlSocket = () => new WebSocket(endpoint.replace(/^https:/, 'wss:') + '/screen');
   function connect(queue, automatic) {
     if (opening) return opening;
+    let early, expiry;
+    const discard = () => {
+      clearTimeout(expiry);
+      early?.close();
+      early = null;
+    };
+    if (automatic && !many && !queue.queued && !queue.triedEarly) {
+      queue.triedEarly = true;
+      try {
+        early = controlSocket();
+        // The server waits 12s for an authenticated first message.
+        expiry = setTimeout(discard, 8000);
+        queue.discard = discard;
+      } catch {} // Server admission still uses the existing HTTP request.
+    }
     const mine = opening = (async () => {
       const result = await request({op:'start', attempt:queue.attempt, adaptive:true, compact:automatic && !many,
         reserve:!!queue.needsPassword});
@@ -439,7 +458,10 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       const bearer = await token();
       if (opening !== mine || !root.isConnected) throw Error();
       await new Promise((resolve, reject) => {
-        const ws = new WebSocket(endpoint.replace(/^https:/, 'wss:') + '/screen');
+        const reused = compact && early && early.readyState <= WebSocket.OPEN;
+        const ws = reused ? early : controlSocket();
+        if (reused) early = null;
+        discard();
         socket = ws;
         const deadline = setTimeout(() => { reject(Error()); ws.close(); }, 20000);
         function ready() {
@@ -457,7 +479,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
           stop();
           if (e.code === 4001) tell('3분 넘게 쓰지 않아 기다리던 다른 곳에 자리를 넘겼습니다. 마지막 상품의 등록 여부를 확인하세요.');
         });
-        ws.addEventListener('open', () => {
+        function authenticate() {
           if (socket !== ws) return;
           ws.send(JSON.stringify({session, token:bearer}));
           if (compact) {
@@ -472,10 +494,12 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
             rfb.scaleViewport = true;
             rfb.addEventListener('connect', ready);
           }
-        });
+        }
+        if (ws.readyState === WebSocket.OPEN) authenticate();
+        else ws.addEventListener('open', authenticate, {once:true});
       });
     })();
-    mine.catch(() => { if (opening === mine) opening = null; });
+    mine.catch(() => { discard(); if (opening === mine) opening = null; });
     return mine;
   }
   async function opened(message, automatic = false) {
@@ -1061,7 +1085,16 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       spot();
     }
     loadCategories();
-    if (!direct || shop.touchEnabled) loadKeys();
+    if (!direct) loadKeys();
+    else if (shop.touchEnabled) {
+      // A plain item does not need the extra EasyPOS board transactions.
+      const chooseKey = document.createElement('button');
+      chooseKey.type = 'button';
+      chooseKey.className = 'btn';
+      chooseKey.textContent = '터치키판 불러오기';
+      chooseKey.addEventListener('click', loadKeys, {once:true});
+      touch.replaceChildren(chooseKey);
+    }
 
     function entry() {
       const name = title.value.trim().replace(/\s+/g, ' '), digits = price.value.replace(/,/g, '');
@@ -1213,7 +1246,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       } else note.push(result.key === 'skipped' ? '터치키 안 넣음' : '⚠ 터치키 처리 결과가 요청과 다릅니다.');
       const elapsed = Number.isSafeInteger(result.elapsedMs) && result.elapsedMs >= 0 ?
         ' · 서버 처리 ' + (result.elapsedMs / 1000).toFixed(1) + '초' : '';
-      return finish((checking ? '저장 결과 재조회' : '응답까지 ' + since(began)) + elapsed, result);
+      return finish((checking ? '저장 결과 재조회' : (direct ? '저장 확인 후 응답까지 ' : '응답까지 ') + since(began)) + elapsed, result);
     }
     form.addEventListener('submit', async e => {
       e.preventDefault();
@@ -1250,6 +1283,8 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         if (!crypto.randomUUID) return unlock('브라우저를 업데이트한 뒤 등록하세요. 저장하지 않았습니다.');
         if (!tax) return unlock('과세 설정을 확인하지 못했습니다. 저장하지 않았습니다.');
         get('[data-done]')?.remove();
+        // Exclude the operator's time reading the actual-save confirmation.
+        if (direct) began = performance.now();
         registrationId = crypto.randomUUID();
         item = next;
         save.textContent = '등록 결과 확인 중…';
