@@ -28,11 +28,11 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         <h3 data-purpose>이지포스 대리점 계정으로 로그인</h3>
         <form data-login>
           <label class="field"><span>이지포스 아이디</span><input name="epid" type="text" maxlength="40"
-            autocomplete="section-easypos username" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="next"></label>
+            autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="next"></label>
           <label class="field"><span>이지포스 비밀번호</span><span class="ep-secret"><input name="eppw" type="password" maxlength="20"
             autocomplete="section-easypos current-password" enterkeyhint="go">
             <button type="button" class="btn small" data-show aria-pressed="false">보기</button></span></label>
-          <label class="ep-keep"><input type="checkbox" name="keep"> 아이디 기억</label>
+          <label class="ep-keep"><input type="checkbox" name="keep" autocomplete="off"> 이 기기에서 아이디 기억</label>
           <button class="btn primary block" data-signin>로그인하고 매장 불러오기</button>
           <p class="ep-hint">이지포스 비밀번호는 로그인에만 쓰고 저장하지 않습니다.</p>
         </form>
@@ -59,7 +59,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
   const start = get('[data-start]'), end = get('[data-end]'), display = get('.ep-display');
   let heartbeat, lastInput = Date.now(), session, socket, rfb, busy = false, opening, waiting, entered = false, target, item, code, image = '';
   const welcome = get('[data-welcome]'), login = get('[data-login]');
-  const {epid:account, eppw:secret} = login.elements;
+  const {epid:account, eppw:secret, keep} = login.elements;
   // Kept for this connection only: the choices of the last product in this store, and step times.
   let last = {}, banner = '', marks = {};
   const since = t => ((performance.now() - t) / 1000).toFixed(1) + '초';
@@ -88,7 +88,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
   const localPreview = prep.querySelector('img'), clearPhoto = get('[data-clear-photo]');
   const formatter = new Intl.NumberFormat('ko-KR');
   let localImage = '', preparing = false, compact = false;
-  let fastDirectory = false, registerV1 = false, direct = false, activeRegistration;
+  let fastDirectory = false, browserless = false, registerV1 = false, direct = false, activeRegistration;
   function formatPrice(price) {
     const digits = price.value.replace(/,/g, '');
     if (!/^[0-9]{1,10}$/.test(digits)) return;
@@ -144,13 +144,16 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
 
   async function token() {
     const {data:{session:s}} = await sb.auth.getSession();
-    if (s?.user.id !== user) throw Error();
+    if (!user || s?.user?.id !== user || !s.access_token) throw Error('denied');
     return 'Bearer ' + s.access_token;
   }
   async function request(data, key = session, signal) {
+    const bearer = await token().catch(() => null);
+    if (!bearer) return {status:'denied'};
     const res = await fetch(endpoint + '/action',{credentials:'omit', referrerPolicy:'no-referrer',method:'POST', redirect:'error', cache:'no-store',
-      headers:{'Content-Type':'application/json','X-Partner-Session':await token(),'X-Trial':key || ''},
+      headers:{'Content-Type':'application/json','X-Partner-Session':bearer,'X-Trial':key || ''},
       body:JSON.stringify(data), signal});
+    if (res.status === 401 || res.status === 403) return {status:'denied'};
     return res.json();
   }
   for (const type of ['pointerdown','keydown','input']) {
@@ -164,7 +167,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     if (busy || !session || !socket) return;
     const ws = socket, idle = Math.round((Date.now() - lastInput) / 1000);
     if (idle > 600) return stop();
-    request({op:'active', idle}).then(r => { if (socket === ws && r.status === 'denied') stop(); })
+    request({op:'active', idle}).then(r => { if (socket === ws && r.status === 'denied') denied(); })
       .catch(() => { if (socket === ws) stop(); });
   }
   function cancelWait(queue) {
@@ -176,7 +179,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
   }
   function stop(text) {
     if (get('[data-delete-pending]')) text ??= '연결이 종료됐습니다. 이지포스에서 상품의 삭제 여부를 확인하세요.';
-    fastDirectory = registerV1 = direct = false;
+    fastDirectory = browserless = registerV1 = direct = false;
     if (activeRegistration) {
       activeRegistration.abort();
       activeRegistration = null;
@@ -197,6 +200,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     socket = rfb = session = target = item = code = null;
     image = banner = '';
     opening = waiting = null;
+    if (entered && !keep.checked) account.value = '';
     entered = false;
     secret.value = '';
     secret.type = 'password';
@@ -214,6 +218,12 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     progress(0);
     tell(text ?? '연결이 종료됐습니다. 처리 중이던 상품은 등록 여부를 확인한 뒤 다시 시도하세요.');
     settle(false);
+  }
+  function denied(text = messages.denied) {
+    account.value = '';
+    keep.checked = false;
+    clearLocal();
+    stop(text);
   }
   // Batch mode shows the same login only when a connection is really needed, then runs one task with it.
   const batch = get('[data-batch]'), purpose = get('[data-purpose]'), back = get('[data-back]'), signin = get('[data-signin]');
@@ -243,7 +253,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       for (let failures = 0;;) {
         const result = await request({op:entered && failures < 0 ? 'more' : 'directory'}).catch(() => ({}));
         if (!current()) return;
-        if (result.status === 'denied') return stop(messages.denied);
+        if (result.status === 'denied') return denied();
         if (result.connected && !entered) {
           entered = remote.hidden = true;
           if (rfb) rfb.viewOnly = true;
@@ -288,7 +298,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     welcome.hidden = many;
     batch.hidden = !many;
     if (many) {
-      const {openBatch} = await import('./easypos-batch.js?v=b8e2ee6');
+      const {openBatch} = await import('./easypos-batch.js?v=3b8e18b');
       if (many && root.isConnected) openBatch(batch, {sb, user, esc, liveSearch, photo, request, signIn, tell});
     } else batch.replaceChildren();
   }
@@ -298,6 +308,9 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
   observer.observe(document.body, {subtree:true,childList:true});
   const facts = new Map();
   const messages = {
+    api_login:'이지포스 직접 로그인을 확인하지 못해 연결을 종료했습니다. 자동으로 다시 로그인하지 않습니다.',
+    api_directory:'이지포스에서 관리 매장을 확인하지 못해 연결을 종료했습니다. 자동으로 다시 로그인하지 않습니다.',
+    touch_unavailable:'이지포스에서 터치키 정보를 확인하지 못했습니다.',
     direct_select:'직접 연결 상태를 확인할 수 없습니다. 연결을 종료한 뒤 다시 로그인하세요.',
     direct_unavailable:'이지포스에서 매장과 등록 권한을 확인할 수 없어 직접 연결을 종료했습니다. 저장한 상품은 없습니다.',
     denied:'총관리자 권한과 로그인 유효 시간을 확인하세요.',
@@ -321,7 +334,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     lookup:'터치키 상품 목록에서 방금 등록한 상품을 찾지 못했습니다.',
     login:'이지포스에 로그인하지 못했습니다. 아이디와 비밀번호를 확인하세요.',
     session:'이미 접속 중인 계정입니다.',
-    attempts:'로그인에 여러 번 실패해 멈췄습니다. 계정 잠김을 막기 위해 비밀번호를 확인한 뒤 연결 종료 후 다시 시작하세요.',
+    attempts:'로그인 시도는 5분에 3회까지 가능합니다. 아이디와 비밀번호를 확인하고 5분 후 다시 시도하세요.',
     challenge:'이지포스에서 추가 확인이 필요합니다. 아래 이지포스 화면에서 이어서 진행하세요.',
     exists:'이미 등록된 상품명입니다. 이름을 바꿔 주세요.',
     similar:'이름이 비슷한 상품이 함께 조회돼 안전하게 등록할 수 없습니다. 이름을 더 구체적으로 적어 주세요.',
@@ -337,6 +350,17 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     busy = steps.inert = start.disabled = end.disabled = value;
   }
   const stageHint = detail => typeof detail === 'string' && /^[a-z_]{1,25}$/.test(detail) ? ' (' + detail + ')' : '';
+  const loginHint = detail => typeof detail === 'string' && /^[a-z][a-z0-9_]{0,31}$/.test(detail) ? ' (' + detail + ')' : '';
+  const touchStages = new Set(['touch_info', 'touch_layout', 'touch_groups', 'touch_group_schema', 'touch_group_rows',
+    'touch_empty', 'touch_grid', 'touch_grid_schema', 'touch_grid_rows', 'touch_guard']);
+  function stopLogin(result, fallback) {
+    const reason = result.status === 'session' ? '이미 접속 중인 계정입니다. 기존 접속을 유지하고 로그인을 중단했습니다.' :
+      result.status === 'challenge' ? '추가 확인이 필요해 로그인을 중단했습니다. 이지포스에서 직접 확인하세요.' :
+      ['api_login', 'api_directory', 'login', 'direct_unavailable'].includes(result.status)
+        ? messages[result.status] : messages[fallback];
+    stop('');
+    tell(reason + loginHint(result.detail), 'error');
+  }
   async function run(data, done, message = '처리하고 있습니다…', rejected) {
     if (busy) return;
     const activeSession = session;
@@ -352,14 +376,14 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     try {
       const result = await request(data, activeSession, controller?.signal);
       if (session !== activeSession || !root.isConnected) return;
+      if (result.status === 'denied') {
+        if (data.op.startsWith('direct_delete')) return denied('연결이 종료됐습니다. 이지포스에서 상품의 삭제 여부를 확인하세요.');
+        if (controller) return denied('권한이나 로그인 상태를 확인하지 못해 연결을 종료했습니다. 이지포스에서 등록 여부를 먼저 확인하세요.');
+        return denied();
+      }
       if (!result.ok) {
-        if (data.op === 'direct_select') return stop(messages.direct_unavailable + stageHint(result.detail));
-        if (controller && result.status === 'denied') {
-          if (data.op.startsWith('direct_delete')) return stop('연결이 종료됐습니다. 이지포스에서 상품의 삭제 여부를 확인하세요.');
-          return stop('권한이나 로그인 상태를 확인하지 못해 연결을 종료했습니다. 이지포스에서 등록 여부를 먼저 확인하세요.');
-        }
-        if (result.status === 'denied') stop();
-        else if (rejected) rejected(result.status, result);
+        if (data.op === 'direct_select') return stop(messages.direct_unavailable + loginHint(result.detail));
+        if (rejected) rejected(result.status, result);
         if (!direct) tell((messages[result.status] || error) + (result.detail ? ' (' + result.detail + ')' : ''), 'error');
         return;
       }
@@ -441,7 +465,9 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       } catch {} // Server admission still uses the existing HTTP request.
     }
     const mine = opening = (async () => {
-      const result = await request({op:'start', attempt:queue.attempt, adaptive:true, compact:automatic && !many,
+      const simple = automatic && !many;
+      const result = await request({op:'start', attempt:queue.attempt, adaptive:true, compact:simple,
+        ...(simple && {browserless:true}),
         reserve:!!queue.needsPassword});
       if (opening !== mine || !root.isConnected) {
         if (result.session) request({op:'close'}, result.session).catch(() => {});
@@ -452,8 +478,10 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       queue.queued = false;
       session = result.session;
       compact = result.compact === true;
-      fastDirectory = automatic && !many && compact && result.fastDirectory === true;
+      fastDirectory = simple && compact && result.fastDirectory === true;
       registerV1 = result.registerV1 === true && !many;
+      browserless = result.browserless === true;
+      if (browserless && (!simple || !compact || !registerV1)) throw Error('direct_unavailable');
       const RFB = compact ? null : (await loadViewer()).default;
       const bearer = await token();
       if (opening !== mine || !root.isConnected) throw Error();
@@ -565,7 +593,8 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       }
     } catch (e) {
       cancelWait(mine);
-      if (session) stop();
+      if (e.message === 'denied') denied();
+      else if (session) stop();
       end.hidden = true;
       if (root.isConnected) tell(messages[e.message] || '이지포스에 연결하지 못했습니다. 잠시 후 다시 시도하세요.', 'error');
       return false;
@@ -596,10 +625,23 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     busy = start.disabled = login.inert = false;
     if (ok && session) official('대리점 계정으로 로그인하면 관리 매장을 자동으로 불러옵니다.');
   });
-  // Only the account name is remembered, and only on this device.
-  const remembered = 'ep_dealer_id';
-  try { account.value = localStorage.getItem(remembered) || ''; } catch {}
-  login.elements.keep.checked = true;
+  // Never migrate the old shared value: its owner cannot be determined.
+  const remembered = typeof user === 'string' && user ? 'ep_dealer_id:' + user : '';
+  keep.checked = false;
+  keep.disabled = !remembered;
+  try {
+    localStorage.removeItem('ep_dealer_id');
+    const saved = remembered && localStorage.getItem(remembered);
+    if (saved && saved.length <= account.maxLength) {
+      account.value = saved;
+      keep.checked = true;
+    }
+  } catch {}
+  keep.addEventListener('change', () => {
+    if (!keep.checked && remembered) {
+      try { localStorage.removeItem(remembered); } catch {}
+    }
+  });
   click('[data-show]', () => {
     const shown = secret.type === 'text';
     secret.type = shown ? 'password' : 'text';
@@ -631,8 +673,8 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       timing.ready = performance.now();
       signin.textContent = '로그인 중…';
       const active = session;
-      result = await send(false);
-      if (result.status === 'session' && session === active
+      result = await send(false) || {};
+      if (!browserless && result.browserless !== true && result.status === 'session' && session === active
           && confirm((result.detail || messages.session) + '\n\n계속 로그인할까요?')) result = await send(true);
       if (session !== active || !root.isConnected) result = null;
       timing.received = performance.now();
@@ -645,22 +687,30 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       if (reservation) secret.focus();
       return;
     }
-    if (result.ok) {
-      try {
-        if (login.elements.keep.checked) localStorage.setItem(remembered, id);
-        else localStorage.removeItem(remembered);
-      } catch {}
+    if (result.status === 'denied') return denied();
+    if (result.status === 'attempts') return stop(messages.attempts);
+    if (browserless || result.browserless === true) {
+      if (!browserless || result.browserless !== true || result.ok !== true || result.status) {
+        return stopLogin(result, 'api_login');
+      }
+      if (result.connected === false || result.waiting || result.more !== false || !Array.isArray(result.stores)) {
+        return stopLogin(result, 'api_directory');
+      }
+    }
+    if (result.ok === true) {
+      if (remembered && keep.checked) {
+        try { localStorage.setItem(remembered, id); } catch {}
+      }
       welcome.hidden = true;
       tell('로그인했습니다. 관리 매장을 불러오고 있습니다…', 'busy');
       if (task) perform();
       else {
-        const combined = fastDirectory && result.connected === true;
+        const combined = browserless || fastDirectory && result.connected === true;
         if (combined) timing.server = result.loginMs;
         const first = combined && Array.isArray(result.stores) ? result : null;
         directory(first, timing);
       }
-    } else if (result.status === 'denied') stop();
-    else if (result.status === 'challenge' && compact) {
+    } else if (result.status === 'challenge' && compact) {
       stop('추가 확인이 필요합니다. 아래 ‘이지포스 화면에서 직접 로그인’을 눌러 계속해 주세요. 비밀번호는 자동으로 다시 보내지 않습니다.');
       start.focus();
     } else if (result.status === 'challenge') official(messages.challenge + (result.detail ? ' (' + result.detail + ')' : ''));
@@ -674,11 +724,12 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     prep.remove();
     const id = session;
     const stores = new Map();
-    let pilot = '', directPhoto = false;
+    let permitted, pilot = '', directPhoto = false;
     let pending, queued, finished = false, timer, failures = 0, limit = 50;
     const current = () => session === id && root.isConnected && !target;
     steps.innerHTML = `<div data-picker hidden>
       <h3>어느 매장에 등록할까요?</h3>
+      <p class="ep-hint" data-pilot-note hidden></p>
       <details data-login-times hidden><summary>로그인·매장 조회 실측 보기</summary><small></small></details>
       <form class="ep-line"><input aria-label="매장명 또는 매장코드" type="search"
         placeholder="매장명 또는 6자리 코드" enterkeyhint="search" autocomplete="off" maxlength="100">
@@ -687,6 +738,10 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       <button class="btn ghost" data-retry hidden>매장 다시 불러오기</button>`;
     const picker = get('[data-picker]'), input = get('.ep-line input'), list = get('.ep-shops');
     const retry = get('[data-retry]'), count = get('[data-count]');
+    const pilotNote = get('[data-pilot-note]');
+    const permittedShop = shop => permitted && shop.hq === '000' && shop.store === permitted.store && shop.shop === permitted.shop;
+    const canOpen = shop => pilot && pilot === shop.hq + shop.store && (!localImage || directPhoto) &&
+      (!browserless || permittedShop(shop));
     function showTimes(initial) {
       if (!timing) return;
       const server = timing.server;
@@ -724,6 +779,12 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     const normalize = s => s.normalize('NFC').replace(/\s/g,'').toLowerCase();
     function render() {
       const q = normalize(input.value);
+      if (browserless) {
+        pilotNote.hidden = false;
+        pilotNote.textContent = !pilot ? '관리 매장에 시험 대상 매장이 없습니다. 목록과 검색만 이용할 수 있습니다.' :
+          localImage && !directPhoto ? '이 매장은 사진을 지원하지 않습니다. 연결을 종료한 뒤 사진 없이 다시 로그인하세요.' :
+          '지정 매장 한 곳에만 등록할 수 있습니다. 다른 매장은 조회만 가능합니다.';
+      }
       const matches = [];
       let total = 0;
       for (const [code, shop] of stores) {
@@ -740,9 +801,16 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         b.className = 'btn ghost';
         b.innerHTML = '<strong>' + esc(shop.shop) + '</strong><small>' +
           esc(shop.hq) + ' / ' + esc(shop.store) + '</small>';
-        b.addEventListener('click', () => select(shop));
+        if (browserless) {
+          if (canOpen(shop)) {
+            b.dataset.direct = '';
+            b.style.borderColor = 'var(--brand-dark)';
+            b.querySelector('small').append(' · 등록 가능');
+            b.addEventListener('click', () => select(shop, true));
+          } else b.disabled = true;
+        } else b.addEventListener('click', () => select(shop));
         rows.append(b);
-        if (pilot && pilot === shop.hq + shop.store && (!localImage || directPhoto)) {
+        if (!browserless && canOpen(shop)) {
           const test = document.createElement('button');
           test.className = 'btn';
           test.dataset.direct = '';
@@ -766,6 +834,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     }
     function select(shop, test = false) {
       if (!current() || busy || queued) return;
+      if (browserless && (!test || pending || !canOpen(shop) || stores.get(pilot) !== shop)) return;
       clearTimeout(timer);
       input.blur();
       const opened = performance.now();
@@ -784,7 +853,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         last = {};
         banner = '';
         product();
-      }, test ? '매장 권한을 확인하고 서버 브라우저를 종료하고 있습니다…' :
+      }, test ? '매장 권한과 상품 분류를 확인하고 있습니다…' :
         shop.shop + ' 매장을 여는 중입니다. 30초쯤 걸릴 수 있습니다…');
       if (pending) {
         queued = choose;
@@ -800,6 +869,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       if (op === 'directory') {
         pilot = '';
         directPhoto = false;
+        pilotNote.hidden = true;
         stores.clear();
         list.replaceChildren();
         count.textContent = '';
@@ -812,7 +882,9 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         const result = initial || await request({op, code});
         reason = result.status;
         if (!current()) return;
-        if (result.status === 'denied') return stop();
+        if (result.status === 'denied') return denied();
+        if (browserless && (result.ok !== true || reason || result.waiting || result.more ||
+            result.browserless === false || !Array.isArray(result.stores))) return stopLogin(result, 'api_directory');
         // 서버가 원격 입력을 닫은 직후에만 실제 목록 조회를 바로 이어 간다.
         const switched = !entered && result.ok && result.connected && result.waiting && reason !== 'busy';
         if (result.connected || Array.isArray(result.stores)) connected();
@@ -827,7 +899,18 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         }
         if (!result.ok) throw Error();
         failures = 0;
-        if (registerV1 && compact && /^000[0-9]{6}$/.test(result.directStore || '')) {
+        if (browserless) {
+          if (op === 'directory' && /^000[0-9]{6}$/.test(result.directStore || '')) {
+            const candidates = result.stores.filter(s => s.hq === '000' && '000' + s.store === result.directStore);
+            // Only the login reply can authorize one store. Refreshes cannot switch it.
+            if (initial && candidates.length === 1) permitted = candidates[0];
+            if (candidates.length === 1 && permittedShop(candidates[0])) {
+              pilot = result.directStore;
+              directPhoto = result.directPhoto === true;
+              stores.set(pilot, candidates[0]); // Keep the only selectable store above the fold.
+            }
+          }
+        } else if (registerV1 && compact && /^000[0-9]{6}$/.test(result.directStore || '')) {
           pilot = result.directStore;
           directPhoto = result.directPhoto === true;
         }
@@ -841,7 +924,9 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         showTimes(initial);
         if (!finished) timer = setTimeout(() => load('more'), 150);
       } catch {
-        if (!current() || queued) return;
+        if (!current()) return;
+        if (browserless) return stopLogin({}, 'api_directory');
+        if (queued) return;
         finished = true;
         if (entered) {
           if (reason === 'ownership' || reason === 'agency') {
@@ -894,6 +979,11 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       for (;;) {
         if (session !== id || !root.isConnected) return {};
         const result = await request(data).catch(() => ({}));
+        // Revoke even if this board was superseded by a later selection.
+        if (result.status === 'denied') {
+          if (session === id && root.isConnected) denied();
+          return {};
+        }
         if (result.status !== 'busy') return result;
         await new Promise(r => setTimeout(r, 300));
       }
@@ -901,8 +991,13 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     line = job.catch(() => {});
     return job;
   }
-  const why = result => (messages[result.status] || '이지포스 화면에서 확인하지 못했습니다.') +
-    (direct ? stageHint(result.detail) : result.detail ? ' (' + result.detail + ')' : '');
+  function why(result) {
+    if (direct && result.status === 'touch_unavailable') {
+      return messages.touch_unavailable + (touchStages.has(result.detail) ? stageHint(result.detail) : '');
+    }
+    return (messages[result.status] || '이지포스에서 확인하지 못했습니다.') +
+      (direct ? stageHint(result.detail) : result.detail ? ' (' + result.detail + ')' : '');
+  }
   function boardColumns(result) {
     const slots = result?.used;
     if (!Array.isArray(slots) || !slots.every(v => typeof v === 'boolean')) return 0;
@@ -978,7 +1073,6 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         box.innerHTML = waitText('매장 분류를 불러오고 있습니다…');
         const result = await quiet({op:'choices', target});
         if (!form.isConnected) return;
-        if (result.status === 'denied') return stop();
         if (!result.ok || !result.categories?.length) {
           return failed(box, '분류를 불러오지 못했습니다', result.ok ? {detail:'매장에 분류가 없거나 목록을 읽지 못했습니다'} : result, loadCategories);
         }
@@ -1016,7 +1110,6 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         touch.innerHTML = waitText('터치키판을 불러오고 있습니다…');
         const result = await quiet({op:direct ? 'direct_groups' : 'keys', target});
         if (!form.isConnected) return;
-        if (result.status === 'denied') return stop();
         keysPending = false;
         if (!result.ok || !result.groups?.length) {
           group = '';
@@ -1050,7 +1143,6 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         get('[data-spot]').textContent = '빈칸을 보고 있습니다…';
         result = await quiet({op:direct ? 'direct_grid' : 'board', target, group:wanted, page:number});
         if (!form.isConnected || mine !== look) return;
-        if (result.status === 'denied') return stop();
         const validPage = Number.isInteger(result.page) && Number.isInteger(result.count) && result.page >= 1 &&
           result.page <= result.count && result.count <= 99 && (!number || result.page === number);
         if (!result.ok || !boardColumns(result) || direct && !validPage) {
@@ -1176,6 +1268,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     remove.addEventListener('click', () => { setImage(''); photoNote.textContent = ''; label(); });
 
     click('[data-leave]', async () => {
+      if (direct) return;
       const dirty = !code && (image || title.value.trim());
       if (busy || dirty && !confirm('작성 중인 상품을 지우고 다른 매장을 고를까요?')) return;
       tell('매장 목록으로 돌아가고 있습니다…', 'busy');
@@ -1294,7 +1387,6 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       item = null;
       const ready = await quiet({op:'draft', target, ...next});
       if (!form.isConnected) return;
-      if (ready.status === 'denied') return stop();
       if (!ready.ok) return unlock((messages[ready.status] || messages.draft) + (ready.detail ? ' (' + ready.detail + ')' : ''));
       if (!ready.tax) return unlock('과세 설정을 확인하지 못했습니다. 저장하지 않았습니다.');
       if (tax !== ready.tax) {
@@ -1393,7 +1485,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       const times = {createHttp:'이지포스 저장 요청', readHttp:'상품코드 조회 요청', draft:'상품 확인',
         save:'저장 및 코드 확인', saved:'결과 재조회', photo:'사진 연결 확인', groups:'터치키 분류',
         grid:'빈칸 조회', key:'터치키 등록 확인', deleteHttp:'이지포스 삭제 요청', deleteReadHttp:'삭제 결과 조회'};
-      const usage = {browser:'브라우저 사용 중', ready:'등록 준비', beforeSave:'저장 직전', afterSave:'저장 직후', peak:'등록 중 표본 최댓값'};
+      const usage = {...(!browserless && {browser:'브라우저 사용 중'}), ready:'등록 준비', beforeSave:'저장 직전', afterSave:'저장 직후', peak:'등록 중 표본 최댓값'};
       const rows = (labels, values, format) => Object.entries(labels)
         .filter(([id]) => Number.isSafeInteger(values?.[id]) && values[id] >= 0)
         .map(([id, label]) => '<div>' + label + ' ' + format(values[id]) + '</div>').join('');
