@@ -298,7 +298,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     welcome.hidden = many;
     batch.hidden = !many;
     if (many) {
-      const {openBatch} = await import('./easypos-batch.js?v=3b8e18b');
+      const {openBatch} = await import('./easypos-batch.js?v=217593b');
       if (many && root.isConnected) openBatch(batch, {sb, user, esc, liveSearch, photo, request, signIn, tell});
     } else batch.replaceChildren();
   }
@@ -350,7 +350,38 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     busy = steps.inert = start.disabled = end.disabled = value;
   }
   const stageHint = detail => typeof detail === 'string' && /^[a-z_]{1,25}$/.test(detail) ? ' (' + detail + ')' : '';
-  const loginHint = detail => typeof detail === 'string' && /^[a-z][a-z0-9_]{0,31}$/.test(detail) ? ' (' + detail + ')' : '';
+  // Only local labels may reach the screen. A success envelope with a notice still stops.
+  const loginStages = new Set((
+    'input login_start login_form login_request login_reply login_identity dealer_identity dealer_user ' +
+    'directory_menu directory_access dealer_session dealer_scope dealer_directory dealer_schema dealer_account ' +
+    'dealer_ambiguous dealer_changed dealer_duplicate dealer_go dealer_hq dealer_name dealer_number dealer_owner ' +
+    'dealer_recheck dealer_renamed dealer_target dealer_verify admin_switch agency_changed agency_conflict ' +
+    'agency_missing common_schema login_info menu_restricted menu_scope shop_account shop_role store_scope ' +
+    'item_access touch_access start editor connection session categories extra_step existing_session'
+  ).split(' '));
+  const phases = {prepare:'로그인 준비', signin:'대리점 로그인', dealer:'대리점 계정 확인',
+    directory:'가맹점 조회 권한 확인', list:'매장 목록 조회', recheck:'매장 소속 재확인',
+    switch:'매장 전환', shop:'매장 계정 확인', product:'상품 관리 권한 확인', touch:'터치키판 조회'};
+  const notices = {existing:'기존 접속', captcha:'보안문자 확인', locked:'계정 잠금 또는 접속 제한',
+    second:'2단계 인증', mobile:'휴대폰 인증', identity:'본인 인증', code:'인증번호 확인',
+    extra:'추가 인증', terms:'약관 동의', expired:'비밀번호 만료', rule:'비밀번호 규칙',
+    reminder:'비밀번호 변경 주기', change:'비밀번호 변경'};
+  const accessErrors = {invalid:'로그인 정보 확인', ended:'접속 종료', forbidden:'접근 권한 제한'};
+  function loginDiagnosis(detail) {
+    if (typeof detail !== 'string' || !/^[a-z_]{1,32}$/.test(detail)) return '';
+    const parts = detail.split('_');
+    const [phase, cause, outcome] = parts;
+    if (parts.length !== 3 || !Object.hasOwn(phases, phase) ||
+        !['ok','notice','policy','other','invalid','ended','forbidden'].includes(outcome)) return '';
+    const topic = cause === 'access' && Object.hasOwn(accessErrors, outcome) ? accessErrors[outcome] :
+      Object.hasOwn(notices, cause) ? notices[cause] : '';
+    if (!topic) return '';
+    const action = cause === 'existing' ? '기존 접속은 유지했습니다.' :
+      cause === 'locked' ? '다시 시도하지 말고 이지포스에 계정 상태를 문의하세요.' :
+      outcome === 'policy' ? '이지포스 공식 사이트에서 비밀번호 규칙을 직접 확인하세요.' :
+      '이지포스 공식 사이트에서 해당 안내를 직접 확인하세요.';
+    return phases[phase] + ' 중 ‘' + topic + '’ 안내가 있어 연결을 중단했습니다. ' + action + ' (' + detail + ')';
+  }
   const touchStages = new Set(['touch_info', 'touch_layout', 'touch_groups', 'touch_group_schema', 'touch_group_rows',
     'touch_empty', 'touch_grid', 'touch_grid_schema', 'touch_grid_rows', 'touch_guard']);
   function stopLogin(result, fallback) {
@@ -359,7 +390,8 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       ['api_login', 'api_directory', 'login', 'direct_unavailable'].includes(result.status)
         ? messages[result.status] : messages[fallback];
     stop('');
-    tell(reason + loginHint(result.detail), 'error');
+    const hint = loginStages.has(result.detail) ? ' (' + result.detail + ')' : '';
+    tell(loginDiagnosis(result.detail) || reason + hint, 'error');
   }
   async function run(data, done, message = '처리하고 있습니다…', rejected) {
     if (busy) return;
@@ -382,7 +414,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         return denied();
       }
       if (!result.ok) {
-        if (data.op === 'direct_select') return stop(messages.direct_unavailable + loginHint(result.detail));
+        if (data.op === 'direct_select') return stopLogin(result, 'direct_unavailable');
         if (rejected) rejected(result.status, result);
         if (!direct) tell((messages[result.status] || error) + (result.detail ? ' (' + result.detail + ')' : ''), 'error');
         return;
