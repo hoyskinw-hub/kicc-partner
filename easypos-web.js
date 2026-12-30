@@ -298,7 +298,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     welcome.hidden = many;
     batch.hidden = !many;
     if (many) {
-      const {openBatch} = await import('./easypos-batch.js?v=217593b');
+      const {openBatch} = await import('./easypos-batch.js?v=9aa4990');
       if (many && root.isConnected) openBatch(batch, {sb, user, esc, liveSearch, photo, request, signIn, tell});
     } else batch.replaceChildren();
   }
@@ -357,7 +357,8 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     'dealer_ambiguous dealer_changed dealer_duplicate dealer_go dealer_hq dealer_name dealer_number dealer_owner ' +
     'dealer_recheck dealer_renamed dealer_target dealer_verify admin_switch agency_changed agency_conflict ' +
     'agency_missing common_schema login_info menu_restricted menu_scope shop_account shop_role store_scope ' +
-    'item_access touch_access start editor connection session categories extra_step existing_session'
+    'item_access touch_access start editor connection session categories extra_step existing_session ' +
+    'ownership scope gone enter name menu password place_ad row agency query shop_open item_scale'
   ).split(' '));
   const phases = {prepare:'로그인 준비', signin:'대리점 로그인', dealer:'대리점 계정 확인',
     directory:'가맹점 조회 권한 확인', list:'매장 목록 조회', recheck:'매장 소속 재확인',
