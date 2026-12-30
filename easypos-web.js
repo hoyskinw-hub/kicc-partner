@@ -298,7 +298,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     welcome.hidden = many;
     batch.hidden = !many;
     if (many) {
-      const {openBatch} = await import('./easypos-batch.js?v=9aa4990');
+      const {openBatch} = await import('./easypos-batch.js?v=292ef5d');
       if (many && root.isConnected) openBatch(batch, {sb, user, esc, liveSearch, photo, request, signIn, tell});
     } else batch.replaceChildren();
   }
@@ -379,7 +379,8 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     if (!topic) return '';
     const action = cause === 'existing' ? '기존 접속은 유지했습니다.' :
       cause === 'locked' ? '다시 시도하지 말고 이지포스에 계정 상태를 문의하세요.' :
-      outcome === 'policy' ? '이지포스 공식 사이트에서 비밀번호 규칙을 직접 확인하세요.' :
+      outcome === 'policy' || cause === 'expired' || cause === 'rule'
+        ? '이지포스 공식 사이트에서 비밀번호 규칙을 확인하세요. 변경이 필요하면 그곳에서 직접 변경하고 로그아웃한 뒤 돌아오세요.' :
       '이지포스 공식 사이트에서 해당 안내를 직접 확인하세요.';
     return phases[phase] + ' 중 ‘' + topic + '’ 안내가 있어 연결을 중단했습니다. ' + action + ' (' + detail + ')';
   }
@@ -392,7 +393,19 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         ? messages[result.status] : messages[fallback];
     stop('');
     const hint = loginStages.has(result.detail) ? ' (' + result.detail + ')' : '';
-    tell(loginDiagnosis(result.detail) || reason + hint, 'error');
+    const diagnosis = loginDiagnosis(result.detail);
+    tell(diagnosis || reason + hint, 'error');
+    if (diagnosis && /^signin_(rule|change|reminder|expired)_/.test(result.detail)) {
+      // Explicit click only. No account, return URL, referrer or shared window.
+      const link = document.createElement('a');
+      link.href = 'https://smart.easypos.net/index.jsp';
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.className = 'btn small';
+      link.textContent = '이지포스 공식 사이트 열기 ↗';
+      status.append(document.createElement('br'), link);
+      status.scrollIntoView({block:'nearest'});
+    }
   }
   async function run(data, done, message = '처리하고 있습니다…', rejected) {
     if (busy) return;
