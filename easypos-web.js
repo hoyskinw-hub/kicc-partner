@@ -88,7 +88,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
   const localPreview = prep.querySelector('img'), clearPhoto = get('[data-clear-photo]');
   const formatter = new Intl.NumberFormat('ko-KR');
   let localImage = '', preparing = false, compact = false;
-  let registerV1 = false, direct = false, activeRegistration;
+  let fastDirectory = false, registerV1 = false, direct = false, activeRegistration;
   function formatPrice(price) {
     const digits = price.value.replace(/,/g, '');
     if (!/^[0-9]{1,10}$/.test(digits)) return;
@@ -175,7 +175,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
   }
   function stop(text) {
     if (get('[data-delete-pending]')) text ??= '연결이 종료됐습니다. 이지포스에서 상품의 삭제 여부를 확인하세요.';
-    registerV1 = direct = false;
+    fastDirectory = registerV1 = direct = false;
     if (activeRegistration) {
       activeRegistration.abort();
       activeRegistration = null;
@@ -287,7 +287,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     welcome.hidden = many;
     batch.hidden = !many;
     if (many) {
-      const {openBatch} = await import('./easypos-batch.js?v=68f6d9c');
+      const {openBatch} = await import('./easypos-batch.js?v=6bfba9a');
       if (many && root.isConnected) openBatch(batch, {sb, user, esc, liveSearch, photo, request, signIn, tell});
     } else batch.replaceChildren();
   }
@@ -433,6 +433,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       queue.queued = false;
       session = result.session;
       compact = result.compact === true;
+      fastDirectory = automatic && !many && compact && result.fastDirectory === true;
       registerV1 = result.registerV1 === true && !many;
       const RFB = compact ? null : (await loadViewer()).default;
       const bearer = await token();
@@ -593,20 +594,24 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       return (id ? secret : account).focus();
     }
     const send = async force => {
-      try { return await request({op:'login', id, pw:secret.value, force}); } catch { return {}; }
+      try { return await request({op:'login', id, pw:secret.value, force, ...(fastDirectory && {fastDirectory:true})}); }
+      catch { return {}; }
     };
     busy = start.disabled = login.inert = true;
     const caption = signin.textContent;
     signin.textContent = '연결 중…';
     tell('이지포스에 로그인하고 있습니다…', 'busy');
+    const timing = {start:performance.now()};
     let result;
     if (await opened('이지포스에 로그인하고 있습니다…', true)) {
+      timing.ready = performance.now();
       signin.textContent = '로그인 중…';
       const active = session;
       result = await send(false);
       if (result.status === 'session' && session === active
           && confirm((result.detail || messages.session) + '\n\n계속 로그인할까요?')) result = await send(true);
       if (session !== active || !root.isConnected) result = null;
+      timing.received = performance.now();
     }
     signin.textContent = caption;
     secret.value = '';
@@ -622,9 +627,14 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         else localStorage.removeItem(remembered);
       } catch {}
       welcome.hidden = true;
-      if (task) perform();
-      else directory();
       tell('로그인했습니다. 관리 매장을 불러오고 있습니다…', 'busy');
+      if (task) perform();
+      else {
+        const combined = fastDirectory && result.connected === true;
+        if (combined) timing.server = result.loginMs;
+        const first = combined && Array.isArray(result.stores) ? result : null;
+        directory(first, timing);
+      }
     } else if (result.status === 'denied') stop();
     else if (result.status === 'challenge' && compact) {
       stop('추가 확인이 필요합니다. 아래 ‘이지포스 화면에서 직접 로그인’을 눌러 계속해 주세요. 비밀번호는 자동으로 다시 보내지 않습니다.');
@@ -636,7 +646,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       secret.focus();
     }
   });
-  function directory() {
+  function directory(first, timing) {
     prep.remove();
     const id = session;
     const stores = new Map();
@@ -645,6 +655,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     const current = () => session === id && root.isConnected && !target;
     steps.innerHTML = `<div data-picker hidden>
       <h3>어느 매장에 등록할까요?</h3>
+      <details data-login-times hidden><summary>로그인·매장 조회 실측 보기</summary><small></small></details>
       <form class="ep-line"><input aria-label="매장명 또는 매장코드" type="search"
         placeholder="매장명 또는 6자리 코드" enterkeyhint="search" autocomplete="off" maxlength="100">
         <button class="btn primary">검색</button></form>
@@ -652,6 +663,30 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       <button class="btn ghost" data-retry hidden>매장 다시 불러오기</button>`;
     const picker = get('[data-picker]'), input = get('.ep-line input'), list = get('.ep-shops');
     const retry = get('[data-retry]'), count = get('[data-count]');
+    function showTimes(initial) {
+      if (!timing) return;
+      const server = timing.server;
+      const elapsed = performance.now(), ms = n => Math.round(n).toLocaleString('ko-KR') + 'ms';
+      const measured = n => Number.isFinite(n) && n >= 0;
+      const parts = ['연결 준비 ' + ms(timing.ready - timing.start)];
+      if (server) {
+        if (measured(server.auth)) parts.push('이지포스 로그인 ' + ms(server.auth));
+        if (measured(server.directory)) {
+          parts.push('매장 조회 ' + ms(server.directory));
+          marks.list = ((server.directory + (initial ? 0 : elapsed - timing.received)) / 1000).toFixed(2) + '초';
+        }
+        if (!initial) parts.push('추가 조회 ' + ms(elapsed - timing.received));
+      } else if (!initial) {
+        parts.push('이지포스 로그인 ' + ms(timing.received - timing.ready), '매장 조회 ' + ms(elapsed - timing.received));
+        marks.list = since(timing.received);
+      }
+      parts.push('첫 목록까지 전체 ' + ms(elapsed - timing.start));
+      const details = get('[data-login-times]');
+      details.querySelector('small').textContent = parts.join(' · ') +
+        (server ? ' (로그인·첫 조회는 서버 기준, 전체는 대기·통신 포함)' : '');
+      details.hidden = false;
+      timing = null;
+    }
     function connected() {
       if (entered) return;
       entered = remote.hidden = true;
@@ -665,19 +700,24 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     const normalize = s => s.normalize('NFC').replace(/\s/g,'').toLowerCase();
     function render() {
       const q = normalize(input.value);
-      const matches = [...stores.values()].filter(s => normalize(s.shop).includes(q) ||
-        normalize(s.hq + s.store).includes(q));
-      count.textContent = (q ? matches.length + '개 일치 · ' : '') + stores.size + '개 매장' +
+      const matches = [];
+      let total = 0;
+      for (const [code, shop] of stores) {
+        if (q && !normalize(shop.shop).includes(q) && !normalize(code).includes(q)) continue;
+        total++;
+        if (matches.length < limit) matches.push(shop);
+      }
+      count.textContent = (q ? total + '개 일치 · ' : '') + stores.size + '개 매장' +
         (finished ? '' : ' · 추가 조회 중');
       const pos = list.scrollTop;
-      list.replaceChildren();
-      for (const shop of matches.slice(0, limit)) {
+      const rows = document.createDocumentFragment();
+      for (const shop of matches) {
         const b = document.createElement('button');
         b.className = 'btn ghost';
         b.innerHTML = '<strong>' + esc(shop.shop) + '</strong><small>' +
           esc(shop.hq) + ' / ' + esc(shop.store) + '</small>';
         b.addEventListener('click', () => select(shop));
-        list.append(b);
+        rows.append(b);
         if (pilot && pilot === shop.hq + shop.store && (!localImage || directPhoto)) {
           const test = document.createElement('button');
           test.className = 'btn';
@@ -685,16 +725,17 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
           test.innerHTML = '<strong>직접 등록 시험 · ' + esc(shop.shop) +
             '</strong><small>미사용 1건' + (localImage ? ' · 사진 포함' : '') + '</small>';
           test.addEventListener('click', () => select(shop, true));
-          list.append(test);
+          rows.append(test);
         }
       }
-      if (matches.length > limit) {
+      if (total > limit) {
         const b = document.createElement('button');
         b.className = 'btn ghost ep-more';
-        b.textContent = '더 보기 · 남은 매장 ' + (matches.length - limit) + '곳';
+        b.textContent = '더 보기 · 남은 매장 ' + (total - limit) + '곳';
         b.addEventListener('click', () => { limit += 100; render(); });
-        list.append(b);
+        rows.append(b);
       }
+      list.replaceChildren(rows);
       if (!matches.length) list.textContent = finished ?
         '검색 결과가 없습니다. 매장코드 6자리로도 조회할 수 있습니다.' : '다음 매장에서 찾고 있습니다…';
       list.scrollTop = pos;
@@ -726,7 +767,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         tell(shop.shop + ' 선택 중…');
       } else choose();
     }
-    async function load(op, code) {
+    async function load(op, code, initial) {
       if (!current() || pending || busy) return;
       if (Date.now() - lastInput > 600000) return stop();
       clearTimeout(timer);
@@ -744,7 +785,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       }
       let reason;
       try {
-        const result = await request({op, code});
+        const result = initial || await request({op, code});
         reason = result.status;
         if (!current()) return;
         if (result.status === 'denied') return stop();
@@ -767,18 +808,23 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
           directPhoto = result.directPhoto === true;
         }
         for (const s of result.stores) stores.set(s.hq + s.store, s);
-        if (marks.login && !marks.list) marks.list = since(marks.login);
+        if (!initial && marks.login && !marks.list) marks.list = since(marks.login);
         finished = op === 'stores' || !result.more;
         picker.hidden = false;
         tell('');
         retry.hidden = !finished;
         render();
+        showTimes(initial);
         if (!finished) timer = setTimeout(() => load('more'), 150);
       } catch {
         if (!current() || queued) return;
         finished = true;
         if (entered) {
-          if (reason === 'ownership' || reason === 'agency') stores.clear();
+          if (reason === 'ownership' || reason === 'agency') {
+            stores.clear();
+            pilot = '';
+            directPhoto = false;
+          }
           picker.hidden = false;
           render();
           tell(reason === 'ownership' || reason === 'agency'
@@ -814,7 +860,8 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     };
     retry.onclick = () => { input.value = ''; failures = 0; load('directory'); };
     // 매장을 나올 때는 run()의 잠금이 풀린 다음에 시작한다. 직접 로그인 중에는 기존 간격을 유지한다.
-    timer = setTimeout(() => load('directory'), remote.hidden ? 0 : 1200);
+    if (first) load('directory', undefined, first);
+    else timer = setTimeout(() => load('directory'), remote.hidden ? 0 : 1200);
   }
   // Requests to EasyPOS run one after another, also while the operator is typing.
   let line = Promise.resolve();
