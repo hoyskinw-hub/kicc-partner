@@ -1047,6 +1047,12 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
   function boardColumns(result) {
     const slots = result?.used;
     if (!Array.isArray(slots) || !slots.every(v => typeof v === 'boolean')) return 0;
+    if (direct) {
+      // MST124 omits the navigation cell. We reserve one more cell in the picker.
+      const width = result.columns, height = (slots.length + 2) / width;
+      return slots.length > 0 && Number.isInteger(width) && width >= 1 && width <= 12 &&
+        Number.isInteger(height) && height >= 1 && height <= 12 ? width : 0;
+    }
     const fallback = slots.length === 22 ? 4 : slots.length === 28 ? 5 : 0;
     const columns = result.columns === undefined ? fallback : result.columns;
     return fallback && (columns === fallback || columns === 6) ? columns : 0;
@@ -1169,7 +1175,8 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       showBoard(0);
     }
     const spot = () => {
-      get('[data-spot]').textContent = position ? group + ' ' + page + '쪽 ' + position + '번에 넣습니다.' : '빈칸이 없습니다. 다른 쪽을 고르세요.';
+      get('[data-spot]').textContent = position ? group + ' ' + page + '쪽 ' + position + '번에 넣습니다.' :
+        board.querySelector('.ep-grid button:enabled') ? '상품을 넣을 빈칸을 선택하세요.' : '빈칸이 없습니다. 다른 쪽을 고르세요.';
       label();
       board.querySelectorAll('.ep-grid button').forEach((b, i) => b.setAttribute('aria-pressed', String(i + 1 === position)));
     };
@@ -1203,9 +1210,12 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       keysPending = false;
       size = result.used.length;
       columns = result.columns;
-      grid.style.gridTemplateColumns = 'repeat(' + boardColumns(result) + ', minmax(0, 1fr))';
+      grid.style.gridTemplateColumns = 'repeat(' + boardColumns(result) + (direct ? ', minmax(44px, 1fr))' : ', minmax(0, 1fr))');
+      grid.style.overflowX = direct ? 'auto' : '';
+      grid.scrollLeft = 0;
       page = result.page;
-      position = result.used.indexOf(false) + 1;
+      // Opening a group to inspect it must not select a key for a real write.
+      position = direct ? 0 : result.used.indexOf(false) + 1;
       pages.hidden = false;
       pages.replaceChildren(...Array.from({length:result.count}, (_, i) => new Option((i + 1) + '쪽', String(i + 1))));
       pages.value = String(page);
@@ -1257,7 +1267,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         get('[data-delete-advice]').textContent = deleteAdvice();
         if (!photoBusy && !keysPending) {
           save.textContent = next ? formatter.format(next.price) + '원 · 미사용 상품 등록' : '미사용 상품 등록';
-          save.disabled = !next || !category;
+          save.disabled = !next || !category || !!group && !position;
         }
       }
     }
