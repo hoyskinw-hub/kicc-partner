@@ -229,7 +229,7 @@ async function boot() {
   const identity = me;
   // 승인된 총관리자만 두 화면 모듈을 병렬 준비한다. 계정 조회·원격 연결·매장 요청은 하지 않는다.
   if (!booted && isSuper() && me.status === 'approved') {
-    Promise.all([import('./easypos.js?v=292ef5d'), import('./easypos-web.js?v=292ef5d')]).catch(() => {});
+    Promise.all([import('./easypos.js?v=0e6e6bd'), import('./easypos-web.js?v=0e6e6bd')]).catch(() => {});
   }
   const preloaded = !booted && isAdmin() && !location.search && !document.documentElement.hasAttribute('data-ep-trial')
     ? homeData() : null;
@@ -896,7 +896,7 @@ async function render(initialBadges, measure = false, preloaded = null) {
     if (st.tab === 'orders') return isAdmin() ? await viewOrdersAdmin(main) : viewHome(main, badges);
     if (st.tab === 'easypos' && isSuper() && me.status === 'approved') {
       const loading = performance.now();
-      const {showProducts} = await import('./easypos.js?v=292ef5d');
+      const {showProducts} = await import('./easypos.js?v=0e6e6bd');
       if (seq !== renderSeq || !main.isConnected || me !== identity || !isSuper() || st.tab !== 'easypos') return;
       const first = performance.now() - loading;
       return await showProducts(main, { sb, esc, liveSearch, user: me.id, ready: (files, profile) => {
