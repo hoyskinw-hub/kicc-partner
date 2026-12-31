@@ -120,6 +120,11 @@ export function dragGrid(grid, movable, drop) {
   grid.addEventListener('click', e => {
     if (blockClick) { e.stopImmediatePropagation(); e.preventDefault(); blockClick=false; }
   },true);
+  // A quick drag can start a browser fling and consume the next tap on
+  // the preview. Only claim moves after a movable key has actually lifted.
+  grid.addEventListener('touchmove', e => {
+    if (drag?.ghost && e.cancelable && e.touches.length === 1) e.preventDefault();
+  }, {passive:false});
   grid.addEventListener('pointerdown', e => {
     blockClick = false;
     const from = slot(e.target);
