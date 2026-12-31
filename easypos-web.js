@@ -910,13 +910,21 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       clearTimeout(timer);
       input.blur();
       const opened = performance.now();
-      const choose = () => run({op:test ? 'direct_select' : 'select', target:shop}, result => {
+      const choose = () => run({op:test ? 'direct_select' : 'select', target:shop}, async result => {
         if (test && (result.direct !== true || !result.categories?.length || !result.tax ||
             localImage && result.photoEnabled !== true)) {
           return stop('직접 연결을 확인하지 못해 종료했습니다. 상품은 저장되지 않았습니다.');
         }
+        let editor;
+        if (test && browserless && (result.touchEditor === true || result.categoryTree?.length)) {
+          try { editor = await import('./easypos-editor.js?v=0953b56'); }
+          catch { return stop('상품 편집 화면을 불러오지 못했습니다. 새로고침 후 다시 연결하세요.'); }
+          if (!current()) return;
+        }
         direct = test;
         if (test) facts.set(shop, {categories:result.categories, tax:result.tax, boards:new Map(),
+          editor, categoryTree:result.categoryTree, categoryParents:result.categoryParents,
+          editKeys:result.touchEditor === true && result.touchEnabled === true,
           photoEnabled:result.photoEnabled === true, touchEnabled:result.touchEnabled === true,
           deleteEnabled:result.deleteEnabled === true,
           memoryKiB:result.memoryKiB, stagesMs:result.stagesMs});
@@ -1044,10 +1052,11 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         const result = await request(data).catch(() => ({}));
         // Revoke even if this board was superseded by a later selection.
         if (result.status === 'denied') {
-          if (session === id && root.isConnected) denied();
+          if (session === id && root.isConnected) denied(data.op === 'direct_touch_edit' ?
+            '권한을 확인할 수 없어 연결을 종료했습니다. 이지포스에서 터치키 배치를 확인하세요.' : undefined);
           return {};
         }
-        if (result.status !== 'busy') return result;
+        if (result.status !== 'busy' || data.op === 'direct_touch_edit') return result;
         await new Promise(r => setTimeout(r, 300));
       }
     });
@@ -1145,6 +1154,12 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     const {product:title, price} = form.elements, save = get('[data-save]'), check = get('[data-check]');
     const box = get('[data-categories]'), touch = get('[data-touch]'), board = get('[data-board]');
     const review = get('[data-review]'), photoNote = get('[data-photo-note]');
+    let workspace, categoryLabel, draftSlot;
+    if (shop.editor) {
+      form.classList.add('ep-pos-form');
+      form.querySelector('[data-direct-note]').firstChild.textContent = '실제 매장에 미사용 상품 1건을 등록합니다.';
+      title.insertAdjacentHTML('beforebegin','<small class="ep-bytes" data-bytes></small>');
+    }
     let category = '', tax = '', photoBusy = false, keysPending = false, note = [];
     let group = direct ? '' : last.group ?? '', page = 0, position = 0, look = 0, size, columns;
     function deleteAdvice() {
@@ -1174,7 +1189,9 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       get('[data-tax]').textContent = tax || '';
       const names = shop.categories;
       category = [category, last.category].find(c => names.includes(c)) || (names.length === 1 ? names[0] : '');
-      chips(box, names.map(c => [c, c.replace(/^\d+\s+/, '')]), category, c => { category = c; label(); }, '상품 분류');
+      if (shop.editor && shop.categoryTree?.length) {
+        categoryLabel = shop.editor.categories(box, shop, category, liveSearch, c => { category = c; label(); });
+      } else chips(box, names.map(c => [c, c.replace(/^\d+\s+/, '')]), category, c => { category = c; label(); }, '상품 분류');
       label();
     }
     function chips(host, names, chosen, pick, label) {
@@ -1196,12 +1213,13 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       }
     }
     async function loadKeys() {
+      const readId = ++look;
       if (!shop.groups) {
         keysPending = true;
         label();
         touch.innerHTML = waitText('터치키판을 불러오고 있습니다…');
         const result = await quiet({op:direct ? 'direct_groups' : 'keys', target});
-        if (!form.isConnected) return;
+        if (!form.isConnected || readId !== look) return;
         keysPending = false;
         if (!result.ok || !result.groups?.length) {
           group = '';
@@ -1211,17 +1229,27 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         shop.groups = result.groups;
       }
       if (!direct && (group === '' && last.group === undefined || group && !shop.groups.includes(group))) group = shop.groups[0];
+      const restore = draftSlot;
+      draftSlot = null;
+      if (restore && shop.groups.includes(restore.group)) group = restore.group;
       chips(touch, [...shop.groups.map(g => [g, g]), ['', '안 넣기']], group, g => { group = last.group = g; showBoard(0); }, '터치키 분류');
-      showBoard(0);
+      if (restore && !group) tell('터치키 분류가 바뀌어 위치 선택을 해제했습니다. 등록 전에 확인하세요.', 'error');
+      showBoard(group && restore ? restore.page : 0, restore);
     }
     const spot = () => {
-      get('[data-spot]').textContent = position ? group + ' ' + page + '쪽 ' + position + '번에 넣습니다.' :
+      get('[data-spot]').textContent = position ? group + ' ' + page + '쪽 ' + position + '번에 넣습니다.' + (shop.editKeys ? ' 끌거나 다른 빈칸을 눌러 옮기세요.' : '') :
         board.querySelector('.ep-grid button:enabled') ? '상품을 넣을 빈칸을 선택하세요.' : '빈칸이 없습니다. 다른 쪽을 고르세요.';
       label();
-      board.querySelectorAll('.ep-grid button').forEach((b, i) => b.setAttribute('aria-pressed', String(i + 1 === position)));
+      board.querySelectorAll('.ep-grid button').forEach((b, i) => {
+        b.setAttribute('aria-pressed', String(i + 1 === position));
+        if (shop.editor && !b.disabled) {
+          b.textContent = i + 1 === position ? title.value.trim() || '새 상품' : String(i + 1);
+          b.classList.toggle('ep-movable', i + 1 === position);
+        }
+      });
     };
-    async function showBoard(number) {
-      const mine = ++look, wanted = group, grid = get('.ep-grid'), pages = get('[data-board] select');
+    async function showBoard(number, restore) {
+      const mine = ++look, wanted = group, grid = board.querySelector('.ep-grid'), pages = board.querySelector('select');
       position = page = 0;
       size = columns = undefined;
       board.hidden = !wanted;
@@ -1256,6 +1284,11 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       page = result.page;
       // Opening a group to inspect it must not select a key for a real write.
       position = direct ? 0 : result.used.indexOf(false) + 1;
+      if (restore) {
+        if (size === restore.size && columns === restore.columns && result.used[restore.position-1] === false) {
+          position = restore.position;
+        } else tell('편집한 판에서 이전 위치를 사용할 수 없습니다. 새 빈칸을 선택하세요.', 'error');
+      }
       pages.hidden = false;
       pages.replaceChildren(...Array.from({length:result.count}, (_, i) => new Option((i + 1) + '쪽', String(i + 1))));
       pages.value = String(page);
@@ -1267,13 +1300,13 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         b.textContent = occupied ? result.names?.[i] || '사용' : String(i + 1);
         b.setAttribute('aria-label', (i + 1) + (occupied ? '번 사용 중 ' + (result.names?.[i] || '') : '번 빈칸'));
         b.disabled = occupied;
-        b.addEventListener('click', () => { position = i + 1; spot(); });
+        b.addEventListener('click', () => { position = shop.editor && position === i + 1 ? 0 : i + 1; spot(); });
         return b;
       }));
       spot();
     }
     loadCategories();
-    if (!direct) loadKeys();
+    if (!direct || shop.editor && shop.touchEnabled) loadKeys();
     else if (shop.touchEnabled) {
       // A plain item does not need the extra EasyPOS board transactions.
       const chooseKey = document.createElement('button');
@@ -1297,7 +1330,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         const keyInfo = keysPending ? '터치키 조회 중' : !group ? '터치키 없음' :
           position ? '터치키 ' + group + ' ' + page + '쪽 ' + position + '번' : '터치키 위치 선택 필요';
         review.querySelector('strong').textContent = target.shop + ' (' + target.store + ') · ' + next.name;
-        review.querySelector('span').textContent = [category || '분류 선택 필요', tax,
+        review.querySelector('span').textContent = [categoryLabel?.(category) || category || '분류 선택 필요', tax,
           photoBusy ? '사진 준비 중' : image ? '사진 포함' : '사진 없음', keyInfo].filter(Boolean).join(' · ');
       }
       save.textContent = photoBusy ? '사진 준비 중…' : keysPending ? '터치키 조회 중…' : next ?
@@ -1308,6 +1341,12 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         if (!photoBusy && !keysPending) {
           save.textContent = next ? formatter.format(next.price) + '원 · 미사용 상품 등록' : '미사용 상품 등록';
           save.disabled = !next || !category || !!group && !position;
+          if (shop.editor) {
+            const bytes = new TextEncoder().encode(title.value.trim()).length;
+            get('[data-bytes]').textContent = bytes + ' / 40바이트';
+            get('[data-bytes]').classList.toggle('ep-over', bytes > 40);
+            if (bytes > 40 || !next?.price) save.disabled = true;
+          }
         }
       }
     }
@@ -1315,7 +1354,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       formatPrice(price);
       label();
     });
-    title.addEventListener('input', label);
+    title.addEventListener('input', () => shop.editor && position ? spot() : label());
     // The keyboard's Enter moves on. Only the button registers.
     form.addEventListener('keydown', e => {
       if (e.key !== 'Enter' || e.isComposing || e.target.tagName !== 'INPUT') return;
@@ -1374,7 +1413,37 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     });
 
     let began, spent = 0, registrationId;
+    if (shop.editor && shop.editKeys) {
+      const draftGrid = board.querySelector('.ep-grid');
+      shop.editor.dragGrid(draftGrid, n => position === n, (from, to) => {
+        if (!keysPending && !draftGrid.children[to-1]?.disabled) { position = to; spot(); }
+      });
+      workspace = shop.editor.mount({
+        form, target, liveSearch, why, boardColumns,
+        read: job => quiet({...job,target}),
+        save: async job => {
+          if (busy || registrationId || !form.isConnected) return {status:'busy'};
+          lockAction(true);
+          try { return await quiet({...job,target}); }
+          finally { if (form.isConnected) lockAction(false); }
+        },
+        stop, editingAllowed: () => !busy && !registrationId && !photoBusy && !form.inert,
+        reset: () => {
+          ++look;
+          if (group && position) draftSlot = {group, page, position, size, columns};
+          shop.boards.clear();
+          delete shop.groups;
+          group = last.group = '';
+          position = page = 0;
+          keysPending = false;
+          board.hidden = true;
+          label();
+        },
+        loadKeys, activeGroup: () => group
+      });
+    }
     function recheckOnly() {
+      workspace?.close();
       form.inert = false;
       [title, price, file, remove, ...form.querySelectorAll('.field button, select')].forEach(el => { el.disabled = true; });
       save.hidden = true;
@@ -1439,7 +1508,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     }
     form.addEventListener('submit', async e => {
       e.preventDefault();
-      if (busy || registrationId || photoBusy || keysPending || form.inert || !save.isConnected || save.hidden) return;
+      if (busy || registrationId || photoBusy || keysPending || form.hidden || form.inert || !save.isConnected || save.hidden) return;
       if (!entry()) {
         tell('상품명과 원 단위 판매가를 확인하세요.', 'error');
         return (title.value.trim() ? price : title).focus();
@@ -1617,6 +1686,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     }
 
     function directReceipt(result, stages, memory) {
+      workspace?.close();
       const saved = {id:registrationId, target:{...target}, code};
       const store = target.shop + ' (' + target.hq + ' / ' + target.store + ')';
       const productName = item.name + ' · ' + formatter.format(item.price) + '원';
