@@ -917,7 +917,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         }
         let editor;
         if (test && browserless && (result.touchEditor === true || result.categoryTree?.length)) {
-          try { editor = await import('./easypos-editor.js?v=0953b56'); }
+          try { editor = await import('./easypos-editor.js?v=e1661e1'); }
           catch { return stop('상품 편집 화면을 불러오지 못했습니다. 새로고침 후 다시 연결하세요.'); }
           if (!current()) return;
         }
