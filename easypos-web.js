@@ -393,7 +393,12 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         ? messages[result.status] : messages[fallback];
     stop('');
     const hint = loginStages.has(result.detail) ? ' (' + result.detail + ')' : '';
-    const diagnosis = loginDiagnosis(result.detail);
+    const diagnosis = loginDiagnosis(result.detail) || ({
+      menu_restricted:'이지포스에서 해당 본부 소속 매장의 상품 추가를 제한했습니다. 저장하지 않았습니다.',
+      menu_scope:'선택한 매장의 상품등록 메뉴와 판매가 권한을 확인할 수 없습니다. 저장하지 않았습니다.',
+      item_access:'이지포스가 상품등록 메뉴 접근을 허용한 것을 확인하지 못했습니다. 저장하지 않았습니다.',
+      shop_role:'개별 매장 계정으로 확인되지 않아 중단했습니다. 본부 계정으로는 등록할 수 없습니다.'
+    })[result.detail];
     tell(diagnosis || reason + hint, 'error');
     if (diagnosis && /^signin_(rule|change|reminder|expired)_/.test(result.detail)) {
       // Explicit click only. No account, return URL, referrer or shared window.
@@ -771,11 +776,20 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     const id = session;
     const stores = new Map();
     let permitted = new Map(), managed = false, pilot = '', directPhoto = false;
+    let reviews = {};
+    const reasons = {head:'본부 계정', restricted:'본부 상품 추가 제한', account:'전환 계정 확인 필요',
+      changed:'소속 또는 계정 변경', unknown:'지점 정보 확인 필요'};
     let pending, queued, finished = false, timer, failures = 0, limit = 50;
     const current = () => session === id && root.isConnected && !target;
     steps.innerHTML = `<div data-picker hidden>
       <h3>어느 매장에 등록할까요?</h3>
       <p class="ep-hint" data-pilot-note hidden></p>
+      <details data-read-reasons hidden><summary>조회 전용 사유별 매장 수</summary><small></small></details>
+      <button class="btn ghost" type="button" data-drop-draft-photo hidden>미리 입력한 사진 빼기</button>
+      <select aria-label="매장 구분" data-shop-filter hidden>
+        <option value="all">전체 매장</option><option value="branch">본부 소속 지점 · 선택 가능</option>
+        <option value="single">독립 매장 · 선택 가능</option><option value="read">조회 전용</option>
+      </select>
       <details data-login-times hidden><summary>로그인·매장 조회 실측 보기</summary><small></small></details>
       <form class="ep-line"><input aria-label="매장명 또는 매장코드" type="search"
         placeholder="매장명 또는 6자리 코드" enterkeyhint="search" autocomplete="off" maxlength="100">
@@ -785,16 +799,26 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     const picker = get('[data-picker]'), input = get('.ep-line input'), list = get('.ep-shops');
     const retry = get('[data-retry]'), count = get('[data-count]');
     const pilotNote = get('[data-pilot-note]');
-    const canOpen = shop => (!localImage || directPhoto) && (browserless ?
+    const filter = get('[data-shop-filter]'), dropPhoto = get('[data-drop-draft-photo]');
+    filter.addEventListener('change', () => { list.scrollTop = 0; limit = 50; render(); });
+    dropPhoto.addEventListener('click', () => {
+      if (!current() || busy || pending) return;
+      setLocalPhoto('');
+      render();
+    });
+    const canOpen = shop => (!localImage || directPhoto && shop.hq === '000') && (browserless ?
       permitted.get(shop.hq + shop.store) === shop : pilot && pilot === shop.hq + shop.store);
     function bindShops(result, initial) {
       const multi = Array.isArray(result.directStores);
       if (initial) managed = multi;
       const ids = new Set(multi ? result.directStores : [result.directStore]);
       const candidates = new Map(), next = new Map();
+      reviews = result.shopReview || {};
       for (const shop of result.stores) {
         const key = shop.hq + shop.store;
-        if (shop.hq !== '000' || typeof shop.store !== 'string' || !/^\d{6}$/.test(shop.store) ||
+        if (shop.hq !== '000' && !(multi && typeof shop.hq === 'string' && /^[A-Z0-9]{3}$/.test(shop.hq)
+            && shop.hq !== 'ADM' && reviews[key] === 'branch')) continue;
+        if (typeof shop.store !== 'string' || !/^\d{6}$/.test(shop.store) ||
             typeof shop.shop !== 'string' || !shop.shop || !ids.has(key)) continue;
         candidates.set(key, candidates.has(key) ? null : shop);
       }
@@ -806,6 +830,16 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
         }
       }
       permitted = next;
+      const counts = new Map(), info = get('[data-read-reasons]');
+      for (const shop of result.stores) {
+        const ref = shop.hq + shop.store;
+        if (permitted.has(ref)) continue;
+        const label = reasons[reviews[ref]] || '전환 권한 확인 필요';
+        counts.set(label, (counts.get(label) || 0) + 1);
+      }
+      info.hidden = !managed || !counts.size;
+      info.querySelector('small').textContent = [...counts].map(([label, n]) =>
+        label + ' ' + n.toLocaleString('ko-KR') + '곳').join(' · ');
       directPhoto = result.directPhoto === true;
     }
     function showTimes(initial) {
@@ -847,20 +881,29 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       const q = normalize(input.value);
       if (browserless) {
         pilotNote.hidden = false;
-        pilotNote.textContent = !permitted.size ? (managed ? '전환 가능한 관리 매장이 없습니다. 목록과 검색만 이용할 수 있습니다.' :
-          '관리 매장에 시험 대상 매장이 없습니다. 목록과 검색만 이용할 수 있습니다.') :
+        filter.hidden = !managed;
+        dropPhoto.hidden = !localImage || !managed;
+        const branches = [...permitted.values()].filter(s => s.hq !== '000').length;
+        const fmt = n => n.toLocaleString('ko-KR');
+        pilotNote.textContent = managed ?
+          '전체 ' + fmt(stores.size) + '곳 중 ' + fmt(permitted.size) + '곳 선택 가능' +
+          ' (독립 ' + fmt(permitted.size - branches) + ' · 본부 소속 ' + fmt(branches) + ') · 조회 전용 ' +
+          fmt(stores.size - permitted.size) + '곳. 선택한 매장의 상품등록 권한은 이지포스에서 한 번 더 확인합니다.' +
+          (localImage ? ' 사진 미지원 지점은 사진을 빼고 선택하세요.' : '') :
+          !permitted.size ? '관리 매장에 시험 대상 매장이 없습니다. 목록과 검색만 이용할 수 있습니다.' :
           localImage && !directPhoto ? '이 매장은 사진을 지원하지 않습니다. 연결을 종료한 뒤 사진 없이 다시 로그인하세요.' :
-          managed ? '관리 매장 ' + permitted.size.toLocaleString('ko-KR') + '곳 선택 가능 · 선택하면 상품 등록 권한을 확인합니다.' :
           '지정 매장 한 곳에만 등록할 수 있습니다. 다른 매장은 조회만 가능합니다.';
       }
       const matches = [];
       let total = 0;
       for (const [code, shop] of stores) {
+        if (managed && filter.value !== 'all' && filter.value !==
+            (permitted.has(code) ? shop.hq === '000' ? 'single' : 'branch' : 'read')) continue;
         if (q && !normalize(shop.shop).includes(q) && !normalize(code).includes(q)) continue;
         total++;
         if (matches.length < limit) matches.push(shop);
       }
-      count.textContent = (q ? total + '개 일치 · ' : '') + stores.size + '개 매장' +
+      count.textContent = (q || filter.value !== 'all' ? total + '개 일치 · ' : '') + stores.size + '개 매장' +
         (finished ? '' : ' · 추가 조회 중');
       const pos = list.scrollTop;
       const rows = document.createDocumentFragment();
@@ -873,12 +916,16 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
           if (canOpen(shop)) {
             b.dataset.direct = '';
             b.style.borderColor = 'var(--brand-dark)';
-            b.querySelector('small').append(managed ? ' · 선택 가능' : ' · 등록 가능');
+            b.querySelector('small').append(managed ?
+              shop.hq === '000' ? ' · 선택 가능' : ' · 본부 소속 · 권한 확인하기' : ' · 등록 가능');
             b.addEventListener('click', () => select(shop, true));
           } else {
             b.disabled = true;
-            if (managed) b.querySelector('small').append(shop.hq !== '000' ? ' · 본부 매장 조회 전용' :
-              localImage && !directPhoto ? ' · 사진 미지원' : ' · 전환 계정 확인 필요');
+            if (managed) {
+              const ref = shop.hq + shop.store;
+              b.querySelector('small').append(localImage && permitted.has(ref) ? ' · 사진 미지원' :
+                ' · 조회 전용 · ' + (reasons[reviews[ref]] || '전환 권한 확인 필요'));
+            }
           }
         } else b.addEventListener('click', () => select(shop));
         rows.append(b);
@@ -912,6 +959,8 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
       const opened = performance.now();
       const choose = () => run({op:test ? 'direct_select' : 'select', target:shop}, async result => {
         if (test && (result.direct !== true || !result.categories?.length || !result.tax ||
+            shop.hq !== '000' && (result.branchProduct !== true || result.deleteEnabled !== false ||
+              result.photoEnabled !== false || result.touchEnabled !== false || result.touchEditor !== false) ||
             localImage && result.photoEnabled !== true)) {
           return stop('직접 연결을 확인하지 못해 종료했습니다. 상품은 저장되지 않았습니다.');
         }
@@ -926,7 +975,7 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
           editor, categoryTree:result.categoryTree, categoryParents:result.categoryParents,
           editKeys:result.touchEditor === true && result.touchEnabled === true,
           photoEnabled:result.photoEnabled === true, touchEnabled:result.touchEnabled === true,
-          deleteEnabled:result.deleteEnabled === true,
+          deleteEnabled:result.deleteEnabled === true, branch:shop.hq !== '000',
           memoryKiB:result.memoryKiB, stagesMs:result.stagesMs});
         marks.shop = since(opened);
         target = shop;
@@ -1157,12 +1206,15 @@ export async function openTrial(main, {sb, user, esc, liveSearch, photo, endpoin
     let workspace, categoryLabel, draftSlot;
     if (shop.editor) {
       form.classList.add('ep-pos-form');
-      form.querySelector('[data-direct-note]').firstChild.textContent = '실제 매장에 미사용 상품 1건을 등록합니다.';
+      form.querySelector('[data-direct-note]').firstChild.textContent = shop.branch ?
+        '이지포스 상품등록 메뉴 접근 확인 · 선택한 지점에만 미사용 상품 1건을 등록합니다.' :
+        '실제 매장에 미사용 상품 1건을 등록합니다.';
       title.insertAdjacentHTML('beforebegin','<small class="ep-bytes" data-bytes></small>');
     }
     let category = '', tax = '', photoBusy = false, keysPending = false, note = [];
     let group = direct ? '' : last.group ?? '', page = 0, position = 0, look = 0, size, columns;
     function deleteAdvice() {
+      if (shop.branch) return '본부 공통 상품은 변경하지 않습니다. 본부 소속 지점은 사진·터치키·삭제를 지원하지 않습니다.';
       if (!shop.deleteEnabled) return '삭제 권한을 확인하지 못해 파트너스에서 직접 삭제할 수 없습니다.';
       if (image || group) return '사진 또는 터치키를 선택한 상품은 파트너스에서 직접 삭제할 수 없습니다. ' +
         '연결 실패 시에도 상품은 남을 수 있습니다.' + (group ? ' 다른 기기에서 터치키를 편집 중이면 저장하지 마세요.' : '');
